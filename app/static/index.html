@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PayStream</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --paper: #f3f0fb;
+    --surface: #ffffff;
+    --ink: #2a2147;
+    --muted: #6b6485;
+    --line: rgba(42, 33, 71, 0.13);
+    --flow: #6b50c8;
+    --wait: #b97c0b;
+    --back: #56627a;
+    --risk: #b4364a;
+    --font: "Bricolage Grotesque", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 16px/1.5 var(--font);
+    font-variant-numeric: tabular-nums;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--flow); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  /* Top bar */
+  .bar {
+    display: flex; align-items: center; gap: 24px; flex-wrap: wrap;
+    max-width: 1080px; margin: 0 auto; padding: 20px 24px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-size: 20px; font-weight: 700; letter-spacing: -0.01em; }
+  .views { display: flex; gap: 4px; padding: 4px; background: rgba(42, 33, 71, 0.07); border-radius: 999px; }
+  .views button {
+    border: 0; background: none; padding: 6px 16px; border-radius: 999px; cursor: pointer; color: var(--muted);
+  }
+  .views button[aria-selected="true"] { background: var(--surface); color: var(--ink); font-weight: 600; }
+  .badge {
+    display: inline-block; min-width: 20px; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+    background: var(--risk); color: #fff; font-size: 12px; line-height: 20px; text-align: center;
+  }
+  .shop-link { margin-left: auto; color: var(--flow); font-size: 14px; }
+  .acting { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+  .acting select { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 6px 10px; }
+
+  main { max-width: 1080px; margin: 0 auto; padding: 0 24px 64px; }
+  h2 { margin: 0 0 16px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+  .sheet { background: var(--surface); border-radius: 18px; border: 1px solid var(--line); }
+
+  /* Balance + composer */
+  .top { display: grid; grid-template-columns: 1.1fr 1fr; }
+  .balance { padding: 40px; border-right: 1px solid var(--line); }
+  .balance p { margin: 0; }
+  .hello { color: var(--muted); }
+  .amount {
+    margin: 8px 0 4px !important; font-size: clamp(40px, 7vw, 68px); font-weight: 600;
+    font-variation-settings: "opsz" 96; letter-spacing: -0.03em; line-height: 1.05;
+  }
+  .amount-label { color: var(--muted); font-size: 14px; }
+  .composer { padding: 32px 40px; display: grid; gap: 14px; align-content: start; }
+  .field { display: grid; gap: 6px; font-size: 14px; color: var(--muted); }
+  .field select, .money input {
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); color: var(--ink); font-size: 16px; width: 100%;
+  }
+  .money { position: relative; }
+  .money span { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+  .money input { padding-left: 26px; font-size: 22px; font-weight: 600; }
+  .primary {
+    border: 0; border-radius: 10px; padding: 12px 16px; background: var(--ink); color: var(--paper);
+    font-weight: 600; cursor: pointer; transition: background 0.15s;
+  }
+  .primary:hover { background: var(--flow); }
+  .primary:disabled { opacity: 0.55; cursor: progress; }
+  .error { margin: 0; min-height: 1.5em; color: var(--risk); font-size: 14px; }
+
+  /* The stream: a payment in flight */
+  .stream { margin: 20px 0; padding: 28px 40px; border-radius: 18px; background: var(--ink); color: var(--paper); }
+  .stream-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+  .stream-title { margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em; }
+  .stream-note { margin: 0; color: rgba(243, 240, 251, 0.75); font-size: 14px; }
+  .track { list-style: none; margin: 28px 0 8px; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); }
+  .step { position: relative; padding-top: 30px; font-size: 15px; color: rgba(243, 240, 251, 0.55); }
+  .step::before {
+    content: ""; position: absolute; top: 9px; left: 0; right: 0; height: 2px; background: rgba(243, 240, 251, 0.18);
+  }
+  .step:first-child::before { left: 10px; }
+  .step:last-child::before { right: calc(100% - 10px); }
+  .step::after { content: ""; position: absolute; top: 9px; left: 0; height: 2px; width: 0; background: var(--state, #c4b5fd); transition: width 0.5s ease; }
+  .step:first-child::after { left: 10px; }
+  .dot {
+    position: absolute; top: 0; left: 0; width: 20px; height: 20px; border-radius: 50%;
+    background: var(--ink); border: 2px solid rgba(243, 240, 251, 0.3); z-index: 1;
+  }
+  .step.active, .step.done { color: var(--paper); }
+  .step.active .dot { border-color: #f1c35f; animation: pulse 1s ease-in-out infinite; }
+  .step.done .dot { background: var(--state, #c4b5fd); border-color: var(--state, #c4b5fd); }
+  .step.done::after { width: 100%; }
+  .step:first-child.done::after { width: calc(100% - 10px); }
+  .step:last-child::after { display: none; }
+  .stream.returned { --state: #b8bfcc; }
+  .tries { display: flex; gap: 6px; margin-top: 8px; }
+  .try { width: 12px; height: 12px; border-radius: 3px; background: rgba(243, 240, 251, 0.18); }
+  .try.ok { background: #c4b5fd; }
+  .try.miss { background: #f1c35f; }
+  .tries-label { margin: 6px 0 0; font-size: 13px; color: rgba(243, 240, 251, 0.75); }
+  .stream-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 20px; }
+  .ghost {
+    border: 1px solid rgba(243, 240, 251, 0.35); background: none; color: var(--paper);
+    border-radius: 10px; padding: 8px 14px; cursor: pointer;
+  }
+  .ghost:hover { border-color: var(--paper); }
+  .again-note { margin: 0; font-size: 14px; color: #c4b5fd; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px rgba(241, 195, 95, 0.25); } }
+
+  /* Activity + review lists */
+  .list-section { padding: 32px 40px; }
+  .rows { list-style: none; margin: 0; padding: 0; }
+  .row {
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; padding: 14px 0; border-top: 1px solid var(--line);
+  }
+  .row:first-child { border-top: 0; }
+  .who { font-weight: 600; }
+  .when { color: var(--muted); font-size: 14px; }
+  .money-out, .money-in { font-weight: 600; text-align: right; }
+  .money-in { color: var(--flow); }
+  .row .status { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+  .chip { padding: 2px 10px; border-radius: 999px; background: rgba(42, 33, 71, 0.07); }
+  .chip.delivered { background: rgba(107, 80, 200, 0.12); color: var(--flow); }
+  .chip.processing { background: rgba(185, 124, 11, 0.14); color: #8a5c05; }
+  .chip.returned { background: rgba(86, 98, 122, 0.12); color: var(--back); }
+  .chip.flag { background: rgba(180, 54, 74, 0.12); color: var(--risk); }
+  .struck { text-decoration: line-through; color: var(--muted); }
+  .empty { margin: 0; color: var(--muted); }
+  .sub { margin: -8px 0 20px; color: var(--muted); max-width: 60ch; }
+
+  @media (max-width: 760px) {
+    .top { grid-template-columns: 1fr; }
+    .balance { border-right: 0; border-bottom: 1px solid var(--line); padding: 28px 24px; }
+    .composer, .list-section, .stream { padding: 24px; }
+    .acting, .shop-link { margin-left: 0; }
+    .track { grid-template-columns: 1fr; gap: 16px; }
+    .step::before, .step::after { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+      <path d="M3 10c4-4 7 4 11 0s7 4 11 0" fill="none" stroke="#6b50c8" stroke-width="3" stroke-linecap="round"/>
+      <path d="M3 18c4-4 7 4 11 0s7 4 11 0" fill="none" stroke="#2a2147" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    PayStream
+  </div>
+  <nav class="views" role="tablist" aria-label="View">
+    <button role="tab" aria-selected="true" aria-controls="wallet" data-view="wallet">Wallet</button>
+    <button role="tab" aria-selected="false" aria-controls="review" data-view="review">Risk review<span class="badge" id="flag-count" hidden></span></button>
+  </nav>
+  <a class="shop-link" href="/checkout.html">Try paying at a shop</a>
+  <label class="acting">Signed in as <select id="me"></select></label>
+</header>
+
+<main>
+  <section id="wallet" role="tabpanel">
+    <div class="sheet top">
+      <div class="balance">
+        <p class="hello" id="hello">Hi there</p>
+        <p class="amount" id="balance">$0.00</p>
+        <p class="amount-label">Available to send</p>
+      </div>
+      <form class="composer" id="send-form" novalidate>
+        <h2>Send money</h2>
+        <label class="field">To<select id="to"></select></label>
+        <label class="field">Amount
+          <span class="money"><span>$</span><input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00"></span>
+        </label>
+        <button class="primary" id="send-btn" type="submit">Send</button>
+        <p class="error" id="form-error" role="alert"></p>
+      </form>
+    </div>
+
+    <section class="stream" id="stream" aria-live="polite" hidden>
+      <div class="stream-head">
+        <p class="stream-title" id="stream-title"></p>
+        <p class="stream-note" id="stream-note"></p>
+      </div>
+      <ol class="track">
+        <li class="step" id="step-reserve"><span class="dot"></span>Money set aside</li>
+        <li class="step" id="step-bank"><span class="dot"></span>Bank confirms
+          <div class="tries" id="tries"></div>
+          <p class="tries-label" id="tries-label"></p>
+        </li>
+        <li class="step" id="step-done"><span class="dot"></span><span id="done-label">Delivered</span></li>
+      </ol>
+      <div class="stream-actions" id="stream-actions" hidden>
+        <button class="ghost" id="again" type="button">Send the same request again</button>
+        <p class="again-note" id="again-note"></p>
+      </div>
+    </section>
+
+    <section class="sheet list-section" style="margin-top: 20px">
+      <h2>Activity</h2>
+      <ul class="rows" id="feed"></ul>
+      <p class="empty" id="feed-empty">No payments yet. Send some money and it shows up here.</p>
+    </section>
+  </section>
+
+  <section id="review" role="tabpanel" hidden>
+    <div class="sheet list-section">
+      <h2>Flagged for review</h2>
+      <p class="sub">Payments go through right away. Ones that look unusual, like a very large amount or many payments in a minute, are listed here for someone to check.</p>
+      <ul class="rows" id="flags"></ul>
+      <p class="empty" id="flags-empty">Nothing needs a look right now.</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const usd = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
+const REASONS = { amount_threshold: "Unusually large amount", high_velocity: "Many payments in a short time" };
+
+let accounts = [];
+let me = 1;
+let last = null; // the last send: { key, body }
+
+async function getJSON(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path} returned ${r.status}`);
+  return r.json();
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const name = (id) => accounts.find((a) => a.id === id)?.owner ?? `account ${id}`;
+const owner = (id) => esc(name(id)); // for HTML strings; use name() with textContent
+const when = (iso) => new Date(iso + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+function statusChips(t, outgoing) {
+  const chips = [];
+  if (t.status === "COMPLETED") chips.push(["delivered", outgoing ? "Delivered" : "Received"]);
+  else if (t.status === "REVERSED") chips.push(["returned", outgoing ? "Returned to you: the bank didn't confirm" : "Didn't arrive"]);
+  else chips.push(["processing", "Processing"]);
+  if (t.attempts > 1) chips.push(["", `Bank needed ${t.attempts} tries`]);
+  if (t.fraud_flagged) chips.push(["flag", "Under review"]);
+  return chips.map(([cls, text]) => `<span class="chip ${cls}">${text}</span>`).join("");
+}
+
+function row(t, perspective) {
+  const outgoing = t.from_account_id === perspective;
+  const who = perspective === null
+    ? `${owner(t.from_account_id)} to ${owner(t.to_account_id)}`
+    : outgoing ? `To ${owner(t.to_account_id)}` : `From ${owner(t.from_account_id)}`;
+  const sign = perspective === null ? "" : outgoing ? "−" : "+";
+  const cls = t.status === "REVERSED" ? "struck" : perspective !== null && !outgoing ? "money-in" : "money-out";
+  const extra = perspective === null ? (t.fraud_reasons || "").split(",").map((r) => `<span class="chip flag">${REASONS[r] || r}</span>`).join("") : statusChips(t, outgoing);
+  return `<li class="row">
+      <span><span class="who">${who}</span><br><span class="when">${when(t.created_at)}</span></span>
+      <span class="${cls}">${sign}${usd(t.amount_cents)}</span>
+      <span class="status">${extra}</span>
+    </li>`;
+}
+
+function renderAccounts() {
+  const options = (skip) => accounts.filter((a) => a.id !== skip)
+    .map((a) => `<option value="${a.id}">${esc(a.owner)}</option>`).join("");
+  const keepTo = Number($("to").value);
+  $("me").innerHTML = options(null);
+  $("me").value = me;
+  $("to").innerHTML = options(me);
+  if (keepTo && keepTo !== me) $("to").value = keepTo;
+  const mine = accounts.find((a) => a.id === me);
+  $("hello").textContent = `Hi ${mine.owner}`;
+  $("balance").textContent = usd(mine.balance_cents);
+}
+
+async function refresh() {
+  try {
+    accounts = await getJSON("/accounts");
+    renderAccounts();
+    const [feed, flags] = await Promise.all([getJSON(`/accounts/${me}/transfers`), getJSON("/fraud/flagged")]);
+    $("feed").innerHTML = feed.map((t) => row(t, me)).join("");
+    $("feed-empty").hidden = feed.length > 0;
+    $("flags").innerHTML = flags.slice().reverse().map((t) => row(t, null)).join("");
+    $("flags-empty").hidden = flags.length > 0;
+    $("flag-count").textContent = flags.length;
+    $("flag-count").hidden = flags.length === 0;
+  } catch (e) {
+    $("form-error").textContent = "Can't reach PayStream. Check that the server is running, then reload.";
+  }
+}
+
+function toCents(text) {
+  const m = text.trim().replace(/,/g, "").match(/^(\d+)(?:\.(\d{1,2}))?$/);
+  return m ? Number(m[1]) * 100 + Number((m[2] || "").padEnd(2, "0")) : NaN;
+}
+
+function setStep(id, state) {
+  $(id).classList.remove("active", "done");
+  if (state) $(id).classList.add(state);
+}
+
+async function send(event) {
+  event.preventDefault();
+  const cents = toCents($("amount").value);
+  if (!(cents > 0)) return void ($("form-error").textContent = "Enter an amount, like 25 or 25.50.");
+  const body = { from_account_id: me, to_account_id: Number($("to").value), amount_cents: cents };
+  last = { key: newKey(), body };
+  $("form-error").textContent = "";
+  $("send-btn").disabled = true;
+
+  // Show the stream right away; the request settles with the bank before it returns.
+  const stream = $("stream");
+  stream.hidden = false;
+  stream.classList.remove("returned");
+  $("stream-actions").hidden = true;
+  $("again-note").textContent = "";
+  $("stream-title").textContent = `Sending ${usd(cents)} to ${name(body.to_account_id)}`;
+  $("stream-note").textContent = "Usually takes a moment.";
+  $("tries").innerHTML = '<span class="try"></span><span class="try"></span><span class="try"></span>';
+  $("tries-label").textContent = "";
+  $("done-label").textContent = "Delivered";
+  setStep("step-reserve", "active"); setStep("step-bank", null); setStep("step-done", null);
+
+  const started = Date.now();
+  const r = await post(last);
+  const t = await r.json();
+  await sleep(Math.max(0, 600 - (Date.now() - started))); // let each stage be seen even when the bank is instant
+  $("send-btn").disabled = false;
+
+  if (r.status !== 201) {
+    stream.hidden = true;
+    $("form-error").textContent = r.status === 422 && t.detail === "insufficient funds"
+      ? `Not enough money. You can send up to ${usd(accounts.find((a) => a.id === me).balance_cents)}.`
+      : `That didn't go through: ${typeof t.detail === "string" ? t.detail : "check the amount and recipient"}.`;
+    return refresh();
+  }
+
+  setStep("step-reserve", "done"); setStep("step-bank", "active");
+  await sleep(450);
+  const ok = t.status === "COMPLETED";
+  $("tries").innerHTML = Array.from({ length: Math.max(3, t.attempts) }, (_, i) => {
+    const cls = i >= t.attempts ? "" : i === t.attempts - 1 && ok ? "ok" : "miss";
+    return `<span class="try ${cls}"></span>`;
+  }).join("");
+  $("tries-label").textContent = t.attempts === 1 && ok ? "Confirmed on the first try"
+    : ok ? `No answer ${t.attempts - 1}×, confirmed on try ${t.attempts}`
+    : `No answer after ${t.attempts} tries`;
+  setStep("step-bank", "done");
+  if (!ok) stream.classList.add("returned");
+  $("done-label").textContent = ok ? "Delivered" : "Returned to you";
+  setStep("step-done", "done");
+  $("stream-title").textContent = ok
+    ? `${usd(cents)} sent to ${name(body.to_account_id)}`
+    : `${usd(cents)} is back in your balance`;
+  $("stream-note").textContent = ok ? "" : "The bank didn't confirm in time, so the payment was cancelled.";
+  $("stream-actions").hidden = false;
+  $("amount").value = "";
+  await refresh();
+  setTimeout(refresh, 800); // fraud checks finish just after the payment
+}
+
+function post({ key, body }) {
+  return fetch("/transfers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+    body: JSON.stringify(body),
+  });
+}
+
+async function sendAgain() {
+  const before = accounts.find((a) => a.id === me).balance_cents;
+  const r = await post(last);
+  await refresh();
+  const after = accounts.find((a) => a.id === me).balance_cents;
+  $("again-note").textContent = r.headers.get("Idempotent-Replayed") === "true"
+    ? `Recognized as a repeat. Nothing was sent twice; your balance is still ${usd(after)}.`
+    : `Unexpected: your balance changed from ${usd(before)} to ${usd(after)}.`;
+}
+
+function showView(name) {
+  document.querySelectorAll(".views button").forEach((b) => b.setAttribute("aria-selected", b.dataset.view === name));
+  $("wallet").hidden = name !== "wallet";
+  $("review").hidden = name !== "review";
+}
+
+$("send-form").addEventListener("submit", send);
+$("again").addEventListener("click", sendAgain);
+$("me").addEventListener("change", (e) => { me = Number(e.target.value); $("stream").hidden = true; refresh(); });
+document.querySelectorAll(".views button").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
+setInterval(() => document.visibilityState === "visible" && refresh(), 5000);
+refresh();
+</script>
+</body>
+</html>

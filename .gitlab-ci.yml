@@ -1,0 +1,52 @@
+image: python:3.12-slim
+
+stages: [lint, test]
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+cache:
+  paths: [.cache/pip]
+
+before_script:
+  - pip install -r requirements-dev.txt
+
+lint:
+  stage: lint
+  before_script:
+    - pip install ruff
+  script:
+    - ruff check .
+    - ruff format --check .
+
+test:
+  stage: test
+  script:
+    - pytest -q
+
+# Same suite against real Oracle, so SELECT ... FOR UPDATE locking is exercised.
+# Needs a runner with the Docker executor (services).
+test:oracle:
+  stage: test
+  services:
+    - name: gvenzl/oracle-free:23-slim-faststart
+      alias: oracle
+  variables:
+    ORACLE_PASSWORD: oracle
+    APP_USER: paystream
+    APP_USER_PASSWORD: paystream
+    TEST_DATABASE_URL: oracle+oracledb://paystream:paystream@oracle:1521/?service_name=FREEPDB1
+  script:
+    - |
+      python - <<'EOF'
+      import time, oracledb
+      for _ in range(60):  # GitLab services have no healthcheck: poll up to 5 min
+          try:
+              oracledb.connect(user="paystream", password="paystream", dsn="oracle:1521/FREEPDB1").close()
+              break
+          except oracledb.Error:
+              time.sleep(5)
+      else:
+          raise SystemExit("Oracle did not become ready in time")
+      EOF
+    - pytest -q
