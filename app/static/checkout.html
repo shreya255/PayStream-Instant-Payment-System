@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Corner Café checkout</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    /* The shop: quiet host */
+    --shop-bg: #f4f5f7;
+    --shop-surface: #ffffff;
+    --shop-ink: #1d1f24;
+    --shop-muted: #6b7078;
+    --shop-line: #e3e5e9;
+    --espresso: #5a3825;
+    /* PayStream: the payment method */
+    --ps-ink: #2a2147;
+    --ps-paper: #f3f0fb;
+    --ps-mint: #c4b5fd;
+    --ps-flow: #6b50c8;
+    --ps-risk: #b4364a;
+    --ps-wait: #8a5c05;
+    --ps-font: "Bricolage Grotesque", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--shop-bg); color: var(--shop-ink);
+    font: 400 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  button, select { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid #6b50c8; outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+  /* Shop chrome */
+  .shop-bar {
+    display: flex; align-items: center; gap: 12px; max-width: 960px; margin: 0 auto; padding: 20px 24px;
+    font-weight: 600;
+  }
+  .shop-mark {
+    display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+    background: var(--espresso); color: #fff; font-weight: 700;
+  }
+  .secure { margin-left: auto; display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; color: var(--shop-muted); }
+  .shop { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; max-width: 960px; margin: 0 auto; padding: 0 24px 64px; }
+  .panel { background: var(--shop-surface); border: 1px solid var(--shop-line); border-radius: 12px; padding: 28px; }
+  h1, h2 { margin: 0; font-size: 22px; font-weight: 650; }
+  .order-id { margin: 4px 0 20px; color: var(--shop-muted); font-size: 14px; }
+  .items { list-style: none; margin: 0; padding: 0; }
+  .item { display: flex; justify-content: space-between; gap: 16px; padding: 12px 0; border-top: 1px solid var(--shop-line); }
+  .item:first-child { border-top: 0; }
+  .qty { color: var(--shop-muted); }
+  .total { display: flex; justify-content: space-between; margin-top: 8px; padding-top: 16px; border-top: 2px solid var(--shop-ink); font-size: 20px; font-weight: 700; }
+
+  /* Payment method choice */
+  .methods { border: 0; margin: 20px 0; padding: 0; display: grid; gap: 10px; }
+  .method {
+    display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 2px 12px; padding: 14px 16px;
+    border: 1px solid var(--shop-line); border-radius: 10px; cursor: pointer;
+  }
+  .method:has(input:checked) { border-color: var(--ps-ink); box-shadow: inset 0 0 0 1px var(--ps-ink); }
+  .method:has(input:disabled) { cursor: not-allowed; color: var(--shop-muted); }
+  .method input { grid-row: span 2; accent-color: var(--ps-ink); width: 18px; height: 18px; }
+  .method-name { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+  .method-name.ps { font-family: var(--ps-font); color: var(--ps-ink); font-size: 17px; }
+  .method-note { font-size: 13px; color: var(--shop-muted); }
+
+  /* The PayStream button: the payment method's mark on the shop's page */
+  .ps-button {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+    border: 0; border-radius: 10px; padding: 14px; cursor: pointer;
+    background: var(--ps-ink); color: var(--ps-paper); font: 600 17px var(--ps-font);
+  }
+  .ps-button:hover { background: #3a2f63; }
+  .ps-button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .shop-note { margin: 12px 0 0; font-size: 13px; color: var(--shop-muted); }
+  .shop-error { margin: 12px 0 0; font-size: 14px; color: var(--ps-risk); }
+
+  /* Receipt */
+  .paid-mark {
+    display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%;
+    background: var(--ps-flow); color: #fff; margin-bottom: 14px;
+  }
+  .receipt-lead { margin: 6px 0 20px; color: var(--shop-muted); }
+  .facts { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0 0 24px; }
+  .facts dt { color: var(--shop-muted); }
+  .facts dd { margin: 0; font-weight: 600; }
+  .receipt-actions { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; }
+  .text-button { border: 0; background: none; padding: 0; color: var(--ps-ink); text-decoration: underline; cursor: pointer; }
+  .receipt-actions a { color: var(--ps-ink); }
+  .again-note { margin: 12px 0 0; font-size: 14px; color: var(--ps-flow); }
+
+  /* PayStream sheet */
+  dialog.sheet {
+    width: min(420px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 20px;
+    background: #fff; color: var(--ps-ink); font-family: var(--ps-font);
+    box-shadow: 0 24px 60px rgba(42, 33, 71, 0.35);
+  }
+  dialog.sheet[open] { animation: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  dialog.sheet::backdrop { background: rgba(42, 33, 71, 0.45); }
+  @keyframes rise { from { transform: translateY(24px); opacity: 0; } }
+  .sheet-head {
+    display: flex; align-items: center; gap: 10px; padding: 16px 20px;
+    background: var(--ps-ink); color: var(--ps-paper); font-size: 18px; font-weight: 700;
+  }
+  .close {
+    margin-left: auto; width: 32px; height: 32px; border: 0; border-radius: 50%;
+    background: rgba(243, 240, 251, 0.12); color: var(--ps-paper); cursor: pointer; font-size: 18px; line-height: 1;
+  }
+  .sheet-body { padding: 24px 24px 20px; }
+  .payee { margin: 0; color: #625a7d; }
+  .sheet-amount { margin: 2px 0 20px; font-size: 52px; font-weight: 650; letter-spacing: -0.03em; line-height: 1.05; font-variation-settings: "opsz" 96; }
+  .from { display: grid; gap: 6px; font-size: 14px; color: #625a7d; }
+  .from select { border: 1px solid rgba(42, 33, 71, 0.2); border-radius: 10px; padding: 10px 12px; font-size: 16px; color: var(--ps-ink); background: #fff; }
+  .balance-line { margin: 8px 0 20px; font-size: 14px; color: #625a7d; }
+  .confirm {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%;
+    border: 0; border-radius: 12px; padding: 15px; cursor: pointer;
+    background: var(--ps-flow); color: #fff; font: 600 18px var(--ps-font);
+  }
+  .confirm:hover { background: #5a40b5; }
+  .confirm:disabled { cursor: progress; background: #9c8ed6; }
+  .confirm .spin { width: 16px; height: 16px; border: 2px solid rgba(255, 255, 255, 0.4); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .sheet-status { margin: 12px 0 0; min-height: 1.5em; font-size: 14px; }
+  .sheet-status.error { color: var(--ps-risk); }
+  .sheet-status.warn { color: var(--ps-wait); }
+  .assure { display: flex; gap: 8px; margin: 16px 0 0; padding-top: 16px; border-top: 1px solid rgba(42, 33, 71, 0.12); font-size: 13px; color: #625a7d; }
+  .assure svg { flex: none; margin-top: 2px; }
+
+  @media (max-width: 760px) {
+    .shop { grid-template-columns: 1fr; }
+    .secure span { display: none; }
+    dialog.sheet { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 20px 20px 0 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+  <symbol id="wave" viewBox="0 0 28 28">
+    <path d="M3 10c4-4 7 4 11 0s7 4 11 0" fill="none" stroke="#c4b5fd" stroke-width="3" stroke-linecap="round"/>
+    <path d="M3 18c4-4 7 4 11 0s7 4 11 0" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="lock" viewBox="0 0 16 16">
+    <path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <rect x="3" y="7" width="10" height="7" rx="1.5" fill="currentColor"/>
+  </symbol>
+</svg>
+
+<header class="shop-bar">
+  <span class="shop-mark" aria-hidden="true">C</span>
+  Corner Café
+  <span class="secure"><svg width="14" height="14"><use href="#lock"/></svg><span>Secure checkout</span></span>
+</header>
+
+<main class="shop">
+  <section class="panel">
+    <h1>Your order</h1>
+    <p class="order-id" id="order-id"></p>
+    <ul class="items" id="items"></ul>
+    <div class="total"><span>Total</span><span id="total"></span></div>
+  </section>
+
+  <section class="panel" id="pay-panel">
+    <h2>How would you like to pay?</h2>
+    <fieldset class="methods">
+      <legend class="sr-only">Payment method</legend>
+      <label class="method">
+        <input type="radio" name="method" checked>
+        <span class="method-name ps"><svg width="22" height="22"><use href="#wave"/></svg>PayStream</span>
+        <span class="method-note">Pay instantly from your PayStream balance</span>
+      </label>
+      <label class="method">
+        <input type="radio" name="method" disabled>
+        <span class="method-name">Card</span>
+        <span class="method-note">Not available in this demo</span>
+      </label>
+    </fieldset>
+    <button class="ps-button" id="open-sheet" type="button">Pay with <svg width="22" height="22"><use href="#wave"/></svg>PayStream</button>
+    <p class="shop-note">You'll confirm the payment with PayStream. Corner Café never sees your account details.</p>
+    <p class="shop-error" id="shop-error" role="alert"></p>
+  </section>
+
+  <section class="panel" id="receipt" hidden aria-live="polite">
+    <div class="paid-mark" aria-hidden="true">
+      <svg width="22" height="22" viewBox="0 0 22 22"><path d="M5 11.5l4 4 8-9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </div>
+    <h2 tabindex="-1">Payment received</h2>
+    <p class="receipt-lead" id="receipt-lead"></p>
+    <dl class="facts">
+      <dt>Paid with</dt><dd id="r-method"></dd>
+      <dt>Reference</dt><dd id="r-ref"></dd>
+      <dt>Date</dt><dd id="r-date"></dd>
+    </dl>
+    <div class="receipt-actions">
+      <button class="text-button" id="pay-again" type="button">Pay for this order again</button>
+      <a href="/">Open your PayStream wallet</a>
+    </div>
+    <p class="again-note" id="again-note"></p>
+  </section>
+</main>
+
+<dialog class="sheet" id="sheet" aria-labelledby="sheet-amount">
+  <div class="sheet-head">
+    <svg width="26" height="26"><use href="#wave"/></svg>PayStream
+    <button class="close" id="close-sheet" type="button" aria-label="Cancel payment">✕</button>
+  </div>
+  <div class="sheet-body">
+    <p class="payee" id="payee">Pay Corner Café</p>
+    <p class="sheet-amount" id="sheet-amount"></p>
+    <label class="from">Pay from<select id="payer"></select></label>
+    <p class="balance-line" id="balance-line"></p>
+    <button class="confirm" id="confirm" type="button"></button>
+    <p class="sheet-status" id="sheet-status" role="status"></p>
+    <p class="assure">
+      <svg width="14" height="14"><use href="#lock"/></svg>
+      Press pay twice and you're charged once. If your bank doesn't confirm, the money comes straight back to you.
+    </p>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const usd = (cents) => (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const MERCHANT = "Corner Café";
+const ITEMS = [["Flat white", 2, 450], ["Almond croissant", 1, 375], ["House beans, 250 g", 1, 1400]];
+const TOTAL = ITEMS.reduce((sum, [, qty, cents]) => sum + qty * cents, 0);
+const ORDER = "CC-" + Math.random().toString(36).slice(2, 7).toUpperCase();
+
+// The order number is the Idempotency-Key, so double clicks and retries can't charge twice.
+// A cancelled payment (REVERSED) is final for its key, so trying again needs the next attempt.
+let attempt = 1;
+const key = () => `${ORDER}-${attempt}`;
+let accounts = [];
+let merchant = null;
+let busy = false;
+
+const payer = () => accounts.find((a) => a.id === Number($("payer").value));
+
+function payLabel(text) {
+  $("confirm").innerHTML = `<svg width="16" height="16"><use href="#lock"/></svg>`;
+  $("confirm").append(text);
+}
+
+function status(text, tone = "") {
+  $("sheet-status").textContent = text;
+  $("sheet-status").className = `sheet-status ${tone}`;
+}
+
+async function loadAccounts() {
+  const r = await fetch("/accounts");
+  if (!r.ok) throw new Error();
+  accounts = await r.json();
+  merchant = accounts.find((a) => a.owner === MERCHANT) || null;
+  const chosen = Number($("payer").value);
+  $("payer").replaceChildren(...accounts.filter((a) => a !== merchant).map((a) => new Option(a.owner, a.id)));
+  if (chosen) $("payer").value = chosen;
+  showBalance();
+}
+
+function showBalance() {
+  const p = payer();
+  if (!p) return;
+  const after = p.balance_cents - TOTAL;
+  $("balance-line").textContent = after >= 0
+    ? `Balance ${usd(p.balance_cents)}. After this payment: ${usd(after)}`
+    : `Balance ${usd(p.balance_cents)}. That's not enough for this payment.`;
+}
+
+function post() {
+  return fetch("/transfers", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key() },
+    body: JSON.stringify({ from_account_id: payer().id, to_account_id: merchant.id, amount_cents: TOTAL }),
+  });
+}
+
+async function pay() {
+  busy = true;
+  $("confirm").disabled = true;
+  $("payer").disabled = true;
+  $("confirm").innerHTML = '<span class="spin" aria-hidden="true"></span>';
+  $("confirm").append("Paying…");
+  status("Confirming with your bank…");
+  const started = Date.now();
+  let label = `Pay ${usd(TOTAL)}`;
+  try {
+    const r = await post();
+    const t = await r.json().catch(() => null);
+    await sleep(Math.max(0, 700 - (Date.now() - started)));
+    if (r.ok && t.status === "COMPLETED") return showReceipt(t);
+    if (r.ok && t.status === "REVERSED") {
+      attempt += 1;
+      label = "Try again";
+      status("Your bank didn't confirm in time, so the payment was cancelled. Nothing was charged.", "warn");
+    } else if (r.ok) {
+      status("The payment is still processing. Check your PayStream wallet in a moment.", "warn");
+    } else if (r.status === 422 && t?.detail === "insufficient funds") {
+      status(`Not enough money in ${payer().owner}'s balance. Choose another account to pay from.`, "error");
+    } else {
+      status("The payment didn't go through. Try again in a moment.", "error");
+    }
+  } catch {
+    status("Can't reach PayStream. Check your connection and try again.", "error");
+  } finally {
+    busy = false;
+    $("confirm").disabled = false;
+    $("payer").disabled = false;
+    if ($("sheet").open) payLabel(label);
+    await loadAccounts().catch(() => {});
+  }
+}
+
+function showReceipt(t) {
+  $("sheet").close();
+  $("pay-panel").hidden = true;
+  $("receipt").hidden = false;
+  $("receipt-lead").textContent = `${MERCHANT} received ${usd(t.amount_cents)} for order ${ORDER}.`;
+  $("r-method").textContent = `PayStream, from ${accounts.find((a) => a.id === t.from_account_id)?.owner ?? "your account"}`;
+  $("r-ref").textContent = `PS-${String(t.id).padStart(6, "0")}`;
+  $("r-date").textContent = new Date(t.created_at + "Z").toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+  $("receipt").querySelector("h2").focus();
+}
+
+async function payAgain() {
+  $("pay-again").disabled = true;
+  try {
+    const r = await post();
+    $("again-note").textContent = r.headers.get("Idempotent-Replayed") === "true"
+      ? "This order is already paid, so you weren't charged again."
+      : "That created a second payment. Check your PayStream wallet.";
+  } catch {
+    $("again-note").textContent = "Can't reach PayStream right now.";
+  } finally {
+    $("pay-again").disabled = false;
+  }
+}
+
+function openSheet() {
+  if (!merchant) return;
+  status("");
+  payLabel(`Pay ${usd(TOTAL)}`);
+  showBalance();
+  $("sheet").showModal();
+}
+
+// Render the order
+$("order-id").textContent = `Order ${ORDER}`;
+$("items").innerHTML = ITEMS.map(([name, qty, cents]) =>
+  `<li class="item"><span>${name} <span class="qty">× ${qty}</span></span><span>${usd(qty * cents)}</span></li>`).join("");
+$("total").textContent = usd(TOTAL);
+$("sheet-amount").textContent = usd(TOTAL);
+
+$("open-sheet").addEventListener("click", openSheet);
+$("confirm").addEventListener("click", pay);
+$("close-sheet").addEventListener("click", () => !busy && $("sheet").close());
+$("sheet").addEventListener("cancel", (e) => busy && e.preventDefault());
+$("payer").addEventListener("change", showBalance);
+$("pay-again").addEventListener("click", payAgain);
+
+loadAccounts()
+  .then(() => {
+    if (!merchant) throw new Error();
+  })
+  .catch(() => {
+    $("open-sheet").disabled = true;
+    $("shop-error").textContent = "PayStream isn't available right now. Start the PayStream server, then reload this page.";
+  });
+</script>
+</body>
+</html>
