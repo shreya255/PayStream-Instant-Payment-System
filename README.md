@@ -4,6 +4,83 @@ PayStream is an instant payment API built with FastAPI, SQLAlchemy 2 and Oracle 
 idempotent, row-locked against overdrafts, retried and reversed when the bank times out, and checked for
 fraud in the background. It also serves a demo wallet and a "Pay with PayStream" shop checkout.
 
+## How it works
+
+A payment happens in two steps. **Reserve:** take the money from the sender and record the transfer as
+`PENDING`. **Settle:** ask the bank to move it, then either deliver it to the receiver or give it back to
+the sender. A fraud check runs after the response has been sent, so it never slows a payment down.
+
+### What happens on `POST /transfers`
+
+```mermaid
+flowchart TD
+    A["POST /transfers<br/>with Idempotency-Key header"] --> B{"Key seen before?"}
+    B -- "yes, same body" --> R1["200: return the original transaction<br/>Idempotent-Replayed: true<br/>nothing charged again"]
+    B -- "yes, different body" --> R2["409 Conflict"]
+    B -- no --> C["Lock the sender's row<br/>SELECT ... FOR UPDATE"]
+    C --> D{"Both accounts exist?"}
+    D -- no --> R3["404"]
+    D -- yes --> E{"Enough money?"}
+    E -- no --> R4["422 insufficient funds<br/>nothing saved"]
+    E -- yes --> F["Debit the sender, save transfer as PENDING<br/>commit, which releases the lock"]
+    F --> G["Save attempt number, then call the bank<br/>with a timeout"]
+    G -- "bank confirms" --> H["Credit the receiver<br/>status COMPLETED"]
+    G -- "timeout, attempts left" --> W["Wait, longer after each attempt"] --> G
+    G -- "timeout, no attempts left" --> I["Status FAILED, refund the sender<br/>status REVERSED"]
+    H --> J["201: return the transaction"]
+    I --> J
+    J --> K["After the response: fraud check<br/>flags the transfer if a rule matches"]
+```
+
+Two requests with the same new key can arrive at the same moment, and both pass the "key seen before?"
+check. The database's unique constraint on the key lets only one of them save. The other undoes its debit
+and returns the winner's transaction, so the sender is still charged once.
+
+The code for each part:
+
+| Step | File |
+|------|------|
+| Key check, lock, debit, `PENDING` | `app/services/transfers.py` |
+| Bank call, retries, `COMPLETED` / `FAILED` / `REVERSED` | `app/services/settlement.py` |
+| Fraud rules | `app/services/fraud.py` |
+| HTTP status codes, replay header, starting the fraud check | `app/api/routes.py` |
+
+### Transfer states
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: sender debited
+    PENDING --> COMPLETED: bank confirmed, receiver credited
+    PENDING --> FAILED: every bank attempt timed out
+    FAILED --> REVERSED: sender refunded
+    COMPLETED --> [*]
+    REVERSED --> [*]
+```
+
+Any other change of state raises an error. Where the money is in each state:
+
+| Status | Where the money is |
+|--------|--------------------|
+| `PENDING` | Taken from the sender, not yet with the receiver |
+| `COMPLETED` | With the receiver |
+| `FAILED` | Still held. This state lasts only until the refund is saved. |
+| `REVERSED` | Back with the sender |
+
+### What each guarantee protects against
+
+| Problem | What PayStream does |
+|---------|---------------------|
+| A client retries after a dropped connection and pays twice | The `Idempotency-Key` header: a repeated key returns the first result |
+| Two payments at once overdraw an account | `SELECT ... FOR UPDATE` locks the sender's row, so the second payment waits and then sees the real balance. A `CHECK (balance_cents >= 0)` constraint backs this up. |
+| The bank doesn't answer | Each call has a timeout and is retried. When all attempts fail, the money goes back to the sender. |
+| Fraud checks slow payments down | The checks run as a FastAPI `BackgroundTask` after the response. They flag transfers for review (`GET /fraud/flagged`) and never block or reverse one. |
+
+The fraud rules are `amount_threshold` (at least `FRAUD_AMOUNT_THRESHOLD_CENTS`) and `high_velocity` (more
+than `FRAUD_VELOCITY_MAX` transfers from one sender within `FRAUD_VELOCITY_WINDOW_SECONDS`).
+
+The bank is simulated: `BANK_TIMEOUT_RATE` sets how often it times out, so the retry and refund paths can
+be tried.
+
 ## Prerequisites & Installation
 
 All commands are PowerShell and run from the repository root.
