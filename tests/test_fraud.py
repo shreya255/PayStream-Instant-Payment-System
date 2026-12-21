@@ -1,5 +1,6 @@
 from app.config import settings
-from tests.conftest import send
+from app.models import Role
+from tests.conftest import add_user, headers_for, send
 
 
 def test_large_amount_is_flagged(client, accounts, monkeypatch):
@@ -21,7 +22,8 @@ def test_high_velocity_is_flagged(client, accounts, monkeypatch):
 
     ids = [send(client, alice, bob, 100, f"v{i}").json()["id"] for i in range(4)]
 
-    flagged = client.get("/fraud/flagged").json()
+    admin = headers_for(add_user("root", role=Role.ADMIN))
+    flagged = client.get("/fraud/flagged", headers=admin).json()
     assert [t["id"] for t in flagged] == ids[3:]
     assert flagged[0]["fraud_reasons"] == "high_velocity"
 
@@ -31,4 +33,6 @@ def test_normal_transfer_not_flagged(client, accounts):
     txn_id = send(client, alice, bob, 100, "ok").json()["id"]
 
     assert client.get(f"/transfers/{txn_id}").json()["fraud_flagged"] is False
-    assert client.get("/fraud/flagged").json() == []
+    admin = headers_for(add_user("root", role=Role.ADMIN))
+    assert client.get("/fraud/flagged", headers=admin).json() == []
+    assert client.get("/fraud/flagged").status_code == 403  # alice is not an admin

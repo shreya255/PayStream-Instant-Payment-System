@@ -1,0 +1,132 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "@fontsource-variable/bricolage-grotesque/opsz.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  PayStream tokens. Lavender paper, deep ink, one violet for action.
+  Status colours each pair with an icon and a word, never colour alone.
+*/
+:root {
+  --paper: #f3f0fb;
+  --surface: #ffffff;
+  --surface-2: #f8f6fd;
+  --line: #e4dff2;
+  --line-strong: #cfc7e4;
+  --ink: #2a2147;
+  --muted: #6b6485;
+  --flow: #6b50c8;
+  --flow-hover: #5b41b6;
+  --flow-ink: #ffffff;
+  --flow-soft: #ece6fb;
+  --ok: #1f7a4d;
+  --ok-soft: #e3f3ea;
+  --wait: #8a5c05;
+  --wait-mark: #b97c0b;
+  --wait-soft: #fbf1dc;
+  --back: #56627a;
+  --back-soft: #e9ecf2;
+  --risk: #b4364a;
+  --risk-soft: #f9e5e8;
+  /* Charts: validated pair (CVD and contrast) on the light surface. */
+  --chart-in: #6b50c8;
+  --chart-out: #e0702e;
+  --chart-grid: #ece8f5;
+  --chart-axis: #c9c2db;
+  --ring: #6b50c8;
+  color-scheme: light;
+}
+
+.dark {
+  --paper: #14111d;
+  --surface: #1d1929;
+  --surface-2: #252036;
+  --line: #342d48;
+  --line-strong: #4a4163;
+  --ink: #ece8f6;
+  --muted: #a49dbb;
+  --flow: #a08cf0;
+  --flow-hover: #b3a2f4;
+  --flow-ink: #14111d;
+  --flow-soft: #2c2547;
+  --ok: #5fcf95;
+  --ok-soft: #173327;
+  --wait: #e7b54a;
+  --wait-mark: #e0a83a;
+  --wait-soft: #332712;
+  --back: #a9b3c7;
+  --back-soft: #252a36;
+  --risk: #f0828f;
+  --risk-soft: #3a1c23;
+  /* Validated separately against the dark surface. */
+  --chart-in: #9d88f0;
+  --chart-out: #e0782f;
+  --chart-grid: #2b2540;
+  --chart-axis: #463d5e;
+  --ring: #a08cf0;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-flow: var(--flow);
+  --color-flow-hover: var(--flow-hover);
+  --color-flow-ink: var(--flow-ink);
+  --color-flow-soft: var(--flow-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-wait: var(--wait);
+  --color-wait-mark: var(--wait-mark);
+  --color-wait-soft: var(--wait-soft);
+  --color-back: var(--back);
+  --color-back-soft: var(--back-soft);
+  --color-risk: var(--risk);
+  --color-risk-soft: var(--risk-soft);
+  --color-ring: var(--ring);
+  --radius-card: 14px;
+}
+
+@layer base {
+  html {
+    background: var(--paper);
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.55;
+    font-optical-sizing: auto;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--flow-soft);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Columns of money line up; big standalone figures keep proportional digits. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

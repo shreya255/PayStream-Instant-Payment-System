@@ -18,6 +18,10 @@ services:
     build: .
     environment:
       DATABASE_URL: oracle+oracledb://paystream:paystream@oracle:1521/?service_name=FREEPDB1
+      # Development mode seeds labelled demo users and payments. Set APP_ENV=production
+      # (with JWT_SECRET and COOKIE_SECURE=true) for anything that isn't a local demo.
+      APP_ENV: ${APP_ENV:-development}
+      JWT_SECRET: ${JWT_SECRET:-}
     ports:
       - "8000:8000"
     depends_on:

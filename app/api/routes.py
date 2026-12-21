@@ -1,16 +1,21 @@
+"""The original 0.1 endpoints, kept at their old paths for existing clients.
+
+They now need an access token: a caller can only move money out of their own wallet and
+only read accounts and transfers they take part in. Account listings and the fraud queue
+are for administrators.
+"""
+
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.api.deps import Admin, CurrentUser, Db, Wallet, is_admin
 from app.models import Account, Transaction
 from app.schemas import AccountOut, TransactionOut, TransferRequest
 from app.services import fraud, settlement, transfers
 
-router = APIRouter()
-Db = Annotated[Session, Depends(get_db)]
+router = APIRouter(tags=["0.1 API"])
 
 
 @router.post("/transfers", response_model=TransactionOut, status_code=201)
@@ -20,8 +25,11 @@ def create_transfer(
     background_tasks: BackgroundTasks,
     idempotency_key: Annotated[str, Header(min_length=1, max_length=64)],
     db: Db,
+    wallet: Wallet,
     bank: Annotated[settlement.Bank, Depends(settlement.get_bank)],
 ):
+    if req.from_account_id != wallet.id:
+        raise HTTPException(403, "You can only send money from your own wallet.")
     txn, replayed = transfers.submit(db, idempotency_key, req, bank)
     if replayed:
         response.status_code = 200
@@ -32,30 +40,37 @@ def create_transfer(
 
 
 @router.get("/transfers/{txn_id}", response_model=TransactionOut)
-def get_transfer(txn_id: int, db: Db):
+def get_transfer(txn_id: int, db: Db, user: CurrentUser, wallet: Wallet):
     txn = db.get(Transaction, txn_id)
-    if txn is None:
+    if txn is None or not (is_admin(user) or wallet.id in (txn.from_account_id, txn.to_account_id)):
         raise HTTPException(404, "transfer not found")
     return txn
 
 
 @router.get("/accounts", response_model=list[AccountOut])
-def list_accounts(db: Db):
+def list_accounts(db: Db, _admin: Admin):
     return db.scalars(select(Account).order_by(Account.id)).all()
 
 
+def _own_or_admin(account_id: int, user, wallet: Account) -> None:
+    if account_id != wallet.id and not is_admin(user):
+        raise HTTPException(404, "account not found")
+
+
 @router.get("/accounts/{account_id}/transfers", response_model=list[TransactionOut])
-def account_transfers(account_id: int, db: Db):
+def account_transfers(account_id: int, db: Db, user: CurrentUser, wallet: Wallet):
+    _own_or_admin(account_id, user, wallet)
     involved = or_(
         Transaction.from_account_id == account_id, Transaction.to_account_id == account_id
     )
-    # shortcut: newest 50 only, add paging if the activity feed needs history
+    # newest 50 only; /api/v1/transactions has paging and filters
     query = select(Transaction).where(involved).order_by(Transaction.id.desc()).limit(50)
     return db.scalars(query).all()
 
 
 @router.get("/accounts/{account_id}", response_model=AccountOut)
-def get_account(account_id: int, db: Db):
+def get_account(account_id: int, db: Db, user: CurrentUser, wallet: Wallet):
+    _own_or_admin(account_id, user, wallet)
     account = db.get(Account, account_id)
     if account is None:
         raise HTTPException(404, "account not found")
@@ -63,6 +78,6 @@ def get_account(account_id: int, db: Db):
 
 
 @router.get("/fraud/flagged", response_model=list[TransactionOut])
-def flagged_transfers(db: Db):
+def flagged_transfers(db: Db, _admin: Admin):
     query = select(Transaction).where(Transaction.fraud_flagged).order_by(Transaction.id)
     return db.scalars(query).all()
