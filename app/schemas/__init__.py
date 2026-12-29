@@ -98,6 +98,12 @@ Theme = Literal["light", "dark", "system"]
 UtcDatetime = Annotated[datetime, AfterValidator(lambda d: d.replace(tzinfo=d.tzinfo or UTC))]
 
 
+def as_utc(d: datetime | None) -> datetime | None:
+    """The database keeps UTC without a zone. Endpoints that return plain dicts pass
+    times through this, so the JSON says "+00:00" and browsers don't read local time."""
+    return None if d is None else d.replace(tzinfo=d.tzinfo or UTC)
+
+
 # ---------------------------------------------------------------------------
 # Sign-in and profile
 # ---------------------------------------------------------------------------
@@ -207,6 +213,11 @@ class TxnView(BaseModel):
     needs_review: bool | None = None
     reconcile_attempts: int | None = None
     next_check_at: UtcDatetime | None = None
+    # The fraud check: for the payer and staff only. The score is for staff only.
+    risk_band: str | None = None
+    risk_action: str | None = None
+    hold_until: UtcDatetime | None = None
+    risk_score: int | None = None
 
 
 class SummaryOut(BaseModel):

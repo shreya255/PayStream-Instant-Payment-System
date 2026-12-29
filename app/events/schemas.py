@@ -65,6 +65,10 @@ class FraudData(_Strict):
     to_account_id: int
     amount_cents: int = Field(gt=0)
     reasons: list[str] = Field(min_length=1)
+    # Added with fraud scoring; absent from events written before it.
+    risk_score: int | None = Field(default=None, ge=0, le=100)
+    band: Literal["low", "medium", "high", "critical"] | None = None
+    action: Literal["approve", "verify", "hold", "review"] | None = None
 
 
 class NotificationRequestedData(_Strict):

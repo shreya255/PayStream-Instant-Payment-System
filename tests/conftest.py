@@ -60,6 +60,9 @@ def accounts(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "settlement_timeout_seconds", 0.1)
     monkeypatch.setattr(settings, "settlement_backoff_seconds", 0)
     monkeypatch.setattr(settings, "consumer_retry_backoff_seconds", 0)
+    # The fraud check is off unless a test turns it on (tests/test_risk.py and others):
+    # payment tests then don't depend on what the trained model makes of test data.
+    monkeypatch.setattr(settings, "fraud_screening_enabled", False)
     # Fresh short-lived state per test: no Redis unless a test asks for it.
     store.use_redis(None)
     store.memory.clear()

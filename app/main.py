@@ -1,4 +1,5 @@
 import logging
+import threading
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -11,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import admin, notifications, routes, v1
+from app.api import admin, assistant, fraud, insights, notifications, routes, v1
 from app.config import settings
 from app.context import (
     accept_correlation_id,
@@ -26,6 +27,7 @@ from app.jobs import Scheduler
 from app.logging_setup import configure_logging
 from app.migrations import run_migrations
 from app.seed import seed, seed_demo
+from app.services import risk
 
 configure_logging()
 log = logging.getLogger("paystream")
@@ -43,6 +45,10 @@ async def lifespan(_app: FastAPI):
         seed(db)
         if settings.is_development and settings.seed_demo_data:
             seed_demo(db)
+    if settings.fraud_screening_enabled:
+        # Loading the fraud model takes a few seconds. Doing it now, off the startup
+        # path, saves the first payment that wait. A failed load falls back to the rules.
+        threading.Thread(target=risk.current_model, name="fraud-model-warmup", daemon=True).start()
     scheduler = Scheduler()
     if settings.run_jobs_in_process:
         scheduler.start()  # outbox publishing, reconciliation, retries, maintenance
@@ -211,6 +217,9 @@ def ready():
 app.include_router(v1.router)
 app.include_router(notifications.router)
 app.include_router(admin.router)
+app.include_router(fraud.router)
+app.include_router(insights.router)
+app.include_router(assistant.router)
 app.include_router(routes.router)
 
 

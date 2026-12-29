@@ -359,7 +359,7 @@ class LedgerReport:
         )
 
 
-HOLDING_STATES = (Status.PENDING, Status.PROCESSING, Status.UNKNOWN)
+HOLDING_STATES = (Status.PENDING, Status.ON_HOLD, Status.PROCESSING, Status.UNKNOWN)
 
 
 def verify(db: Session) -> LedgerReport:

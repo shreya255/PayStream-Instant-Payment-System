@@ -84,12 +84,18 @@ def notify(db: Session, event: Envelope):
             "Money received",
             f"{_name(payer_account)} sent you {amount}.",
         )
+        rows += _budget_alerts(db, txn, payer, payer_account)
     elif topic == schemas.PAYMENT_FAILED and status == Status.CANCELLED:
+        why = (
+            "was stopped by the security check"
+            if data.previous_status == Status.ON_HOLD
+            else "never reached the bank"
+        )
         note(
             payer,
             "payment_failed",
             "Payment cancelled",
-            f"Your {amount} payment to {_name(payee_account)} never reached the bank. "
+            f"Your {amount} payment to {_name(payee_account)} {why}. "
             "The money is back in your wallet.",
         )
     elif topic == schemas.PAYMENT_REVERSED and status == Status.REVERSED:
@@ -119,22 +125,75 @@ def notify(db: Session, event: Envelope):
             "confirm it. The money is held until then.",
         )
     elif topic == schemas.FRAUD_DETECTED:
-        note(
-            payer,
-            "suspicious_payment",
-            "Unusual payment",
-            f"We noticed an unusual {amount} payment to {_name(payee_account)} ({ref}). "
-            "If it wasn't you, change your password.",
-        )
-        admins = db.scalars(select(User).where(User.role == Role.ADMIN)).all()
-        for admin in admins:
+        to = _name(payee_account)
+        if data.action == "verify":
             note(
-                admin,
+                payer,
+                "suspicious_payment",
+                "Confirm your payment",
+                f"Your {amount} payment to {to} ({ref}) looks unusual for your account. "
+                "Open it and confirm it was you, or it will be cancelled and the money "
+                "returned.",
+            )
+        elif data.action in ("hold", "review"):
+            note(
+                payer,
+                "suspicious_payment",
+                "Payment on hold",
+                f"Your {amount} payment to {to} ({ref}) is held for a security check. "
+                "The money stays reserved. If it wasn't you, cancel it and change your "
+                "password.",
+            )
+        else:
+            note(
+                payer,
+                "suspicious_payment",
+                "Unusual payment",
+                f"We noticed an unusual {amount} payment to {to} ({ref}). "
+                "If it wasn't you, change your password.",
+            )
+        staff = db.scalars(
+            select(User).where(User.role.in_([Role.ADMIN, Role.FRAUD_ANALYST]))
+        ).all()
+        score = f"risk {data.risk_score}, " if data.risk_score is not None else ""
+        waiting = " It needs a decision." if data.action == "review" else ""
+        for person in staff:
+            note(
+                person,
                 "payment_flagged",
                 "Payment flagged",
-                f"{ref} for {amount} was flagged: {', '.join(data.reasons)}.",
+                f"{ref} for {amount} was flagged ({score}{data.band or 'rules'}).{waiting}",
             )
     return _pusher(rows)
+
+
+def _budget_alerts(db: Session, txn: Transaction, payer: User | None, wallet: Account):
+    """Tells the payer when a payment takes a budget to 80% or past 100% this month.
+    Each level alerts once a month: the dedupe key carries the month."""
+    from app.services import insights
+
+    if payer is None:
+        return []
+    rows = []
+    month = insights.month_key(txn.created_at)
+    for budget, level in insights.crossed_budgets(db, payer, wallet):
+        key = f"budget:{payer.id}:{budget['category']}:{month}:{level}"
+        if db.scalar(select(Notification.id).where(Notification.dedupe_key == key)):
+            continue
+        spent, limit = format_cents(budget["spent_cents"]), format_cents(budget["budget_cents"])
+        title = "Budget used up" if level == 100 else "Budget almost used"
+        body = (
+            f"{budget['label']}: {spent} spent of your {limit} budget this month."
+            if level == 100
+            else f"{budget['label']}: {spent} of {limit} spent, {budget['used_percent']}% "
+            "of this month's budget."
+        )
+        rows.append(
+            notifications.create(
+                db, payer, "budget_alert", title, body, transaction_id=txn.id, dedupe_key=key
+            )
+        )
+    return rows
 
 
 @consumer("delivery", schemas.NOTIFICATION_REQUESTED)

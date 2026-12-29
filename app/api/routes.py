@@ -7,13 +7,13 @@ are for administrators.
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy import or_, select
 
 from app.api.deps import Admin, CurrentUser, Db, Wallet, is_admin
 from app.models import Account, Transaction
 from app.schemas import AccountOut, TransactionOut, TransferRequest
-from app.services import fraud, settlement, transfers
+from app.services import devices, settlement, transfers
 
 router = APIRouter(tags=["0.1 API"])
 
@@ -21,8 +21,8 @@ router = APIRouter(tags=["0.1 API"])
 @router.post("/transfers", response_model=TransactionOut, status_code=201)
 def create_transfer(
     req: TransferRequest,
+    request: Request,
     response: Response,
-    background_tasks: BackgroundTasks,
     idempotency_key: Annotated[str, Header(min_length=1, max_length=64)],
     db: Db,
     wallet: Wallet,
@@ -30,12 +30,12 @@ def create_transfer(
 ):
     if req.from_account_id != wallet.id:
         raise HTTPException(403, "You can only send money from your own wallet.")
-    txn, replayed = transfers.submit(db, idempotency_key, req, bank)
+    txn, replayed = transfers.submit(
+        db, idempotency_key, req, bank, device_id=devices.fingerprint(request)
+    )
     if replayed:
         response.status_code = 200
         response.headers["Idempotent-Replayed"] = "true"
-    else:
-        background_tasks.add_task(fraud.check_transaction, txn.id)
     return txn
 
 

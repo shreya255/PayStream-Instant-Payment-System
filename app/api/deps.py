@@ -56,3 +56,23 @@ Admin = Annotated[User, Depends(admin_user)]
 
 def is_admin(user: User) -> bool:
     return user.role == Role.ADMIN
+
+
+def analyst_user(request: Request, db: Db, user: CurrentUser) -> User:
+    """Fraud analysts and administrators: they review payments the fraud check held."""
+    if user.role not in (Role.ADMIN, Role.FRAUD_ANALYST):
+        db.rollback()
+        audit.record(
+            db,
+            "fraud.access_denied",
+            "denied",
+            actor_user_id=user.id,
+            request=request,
+            details={"path": request.url.path, "method": request.method},
+        )
+        db.commit()
+        raise HTTPException(403, "Only fraud analysts and administrators can do this.")
+    return user
+
+
+Analyst = Annotated[User, Depends(analyst_user)]

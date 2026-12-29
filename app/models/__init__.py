@@ -4,6 +4,7 @@ from enum import StrEnum
 from sqlalchemy import (
     TIMESTAMP,
     CheckConstraint,
+    Float,
     ForeignKey,
     Identity,
     Index,
@@ -29,6 +30,9 @@ class Status(StrEnum):
     INITIATED = "INITIATED"  # request received
     VALIDATING = "VALIDATING"  # checking the payer, payee and balance
     PENDING = "PENDING"  # money reserved in the payer's wallet, not yet sent to the bank
+    # Held by the fraud check before it reaches the bank: waiting for the payer to confirm,
+    # for a timed hold to pass, or for a fraud analyst. The money stays reserved.
+    ON_HOLD = "ON_HOLD"
     PROCESSING = "PROCESSING"  # handed to the bank at least once
     # The bank never answered and its records could not be checked: the money stays held
     # until reconciliation learns what the bank did.
@@ -55,6 +59,21 @@ class AccountKind(StrEnum):
 class Role(StrEnum):
     USER = "user"
     ADMIN = "admin"
+    FRAUD_ANALYST = "fraud_analyst"  # reviews held payments; no other administration
+
+
+class RiskBand(StrEnum):
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class RiskAction(StrEnum):
+    APPROVE = "approve"  # send it now
+    VERIFY = "verify"  # the payer confirms it was them, with their PIN
+    HOLD = "hold"  # wait a while; it goes ahead unless an analyst rejects it
+    REVIEW = "review"  # an analyst decides; returned to the payer if nobody does
 
 
 class User(Base):
@@ -100,6 +119,9 @@ class Account(Base):
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     handle: Mapped[str | None] = mapped_column(String(32))
     kind: Mapped[str] = mapped_column(String(16), default=AccountKind.PERSONAL)
+    # Added with fraud scoring. Nullable so earlier rows keep working.
+    created_at: Mapped[datetime | None] = mapped_column(TIMESTAMP, default=utcnow)
+    merchant_category: Mapped[str | None] = mapped_column(String(24))  # see app.ml.features
 
 
 class Transaction(Base):
@@ -109,6 +131,7 @@ class Transaction(Base):
         Index("ix_transactions_receiver_created", "to_account_id", "created_at"),
         Index("uq_transactions_reference", "reference", unique=True),
         Index("ix_transactions_status_next_check", "status", "next_reconcile_at"),
+        Index("ix_transactions_status_hold", "status", "hold_until"),
     )
 
     id: Mapped[int] = mapped_column(Identity(), primary_key=True)
@@ -134,6 +157,12 @@ class Transaction(Base):
     next_reconcile_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # Automatic checks gave up; an administrator has to look at it.
     needs_review: Mapped[bool] = mapped_column(default=False, server_default="0")
+    # Added with fraud scoring. A hash of the browser and network, never the raw values.
+    device_id: Mapped[str | None] = mapped_column(String(64))
+    risk_score: Mapped[int | None]
+    risk_band: Mapped[str | None] = mapped_column(String(8))
+    risk_action: Mapped[str | None] = mapped_column(String(12))
+    hold_until: Mapped[datetime | None] = mapped_column(TIMESTAMP)  # while ON_HOLD
 
 
 class TransactionEvent(Base):
@@ -402,6 +431,130 @@ class RefreshToken(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
     # Set when spent by a refresh rather than by sign-out (revoked_at is set either way).
     rotated_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class RiskAssessment(Base):
+    """The fraud check of one payment, as it was made. Never updated."""
+
+    __tablename__ = "risk_assessments"
+    __table_args__ = (
+        Index("uq_risk_assessments_txn", "transaction_id", unique=True),
+        Index("ix_risk_assessments_created", "created_at"),
+        CheckConstraint("score >= 0 AND score <= 100", name="ck_risk_assessments_score"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"))
+    score: Mapped[int]
+    band: Mapped[str] = mapped_column(String(8))
+    action: Mapped[str] = mapped_column(String(12))
+    mode: Mapped[str] = mapped_column(String(12))  # hybrid, or rules_only without a model
+    model_version: Mapped[str | None] = mapped_column(String(40))
+    probability: Mapped[float | None] = mapped_column(Float)  # calibrated, synthetic data
+    anomaly_percentile: Mapped[float | None] = mapped_column(Float)  # a rank, not a probability
+    rule_hits: Mapped[str | None] = mapped_column(String(100))
+    reasons: Mapped[str] = mapped_column(Text)  # JSON: [{feature, text, impact, source}]
+    features: Mapped[str] = mapped_column(Text)  # JSON: the inputs the model saw
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class FraudReview(Base):
+    """Investigation history of a held payment: every hold and decision. Append-only."""
+
+    __tablename__ = "fraud_reviews"
+    __table_args__ = (Index("ix_fraud_reviews_txn", "transaction_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"))
+    # HELD, CONFIRMED_BY_PAYER, CANCELLED_BY_PAYER, APPROVED, REJECTED, HOLD_ELAPSED, EXPIRED
+    decision: Mapped[str] = mapped_column(String(24))
+    actor: Mapped[str] = mapped_column(String(40))  # risk, user:7, analyst:9, system
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    note: Mapped[str | None] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class Category(Base):
+    """A spending category a user added. Built-in ones are in app.services.insights."""
+
+    __tablename__ = "categories"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_categories_name"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    name: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class CategoryRule(Base):
+    """File every payment between this user and this payee under one category."""
+
+    __tablename__ = "category_rules"
+    __table_args__ = (UniqueConstraint("user_id", "account_id", name="uq_category_rules_payee"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    category: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class TransactionCategory(Base):
+    """One user's own category for one payment. The other party never sees it."""
+
+    __tablename__ = "transaction_categories"
+    __table_args__ = (
+        UniqueConstraint("user_id", "transaction_id", name="uq_transaction_categories"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    transaction_id: Mapped[int] = mapped_column(ForeignKey("transactions.id"))
+    category: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class Budget(Base):
+    """A monthly spending limit, for one category or (category "*") for everything."""
+
+    __tablename__ = "budgets"
+    __table_args__ = (
+        UniqueConstraint("user_id", "category", name="uq_budgets_category"),
+        CheckConstraint("amount_cents > 0", name="ck_budgets_amount"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    category: Mapped[str] = mapped_column(String(32))
+    amount_cents: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    updated_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class ChatConversation(Base):
+    """A conversation with the assistant. Only its owner can read it."""
+
+    __tablename__ = "chat_conversations"
+    __table_args__ = (Index("ix_chat_conversations_user", "user_id", "updated_at"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    title: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class ChatMessage(Base):
+    __tablename__ = "chat_messages"
+    __table_args__ = (Index("ix_chat_messages_conversation", "conversation_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(ForeignKey("chat_conversations.id"))
+    role: Mapped[str] = mapped_column(String(12))  # user or assistant
+    content: Mapped[str] = mapped_column(Text)
+    cards: Mapped[str | None] = mapped_column(Text)  # JSON: data cards built from tool results
+    meta: Mapped[str | None] = mapped_column(Text)  # JSON: intent, tools, model, checks
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
 
 

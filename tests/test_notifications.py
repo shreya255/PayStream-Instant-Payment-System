@@ -13,7 +13,7 @@ from app.main import app
 from app.models import Account, Notification, Role, User
 from app.schemas import TransferRequest
 from app.seed import seed
-from app.services import fraud, transfers
+from app.services import transfers
 from app.services.settlement import BankStatus
 from tests.conftest import PIN, add_user, headers_for, pay
 
@@ -58,9 +58,13 @@ def test_each_payment_outcome_notifies_the_right_people(client, accounts, monkey
     received = pay(client, "bob", 400, "n5").json()["id"]
     bob_h = headers_for(bob)
     client.post(f"/api/v1/transactions/{received}/refund", json={"pin": PIN}, headers=bob_h)
+    # Rules only: the amount rule gives 40 points, a medium risk, so the payment waits
+    # for alice to confirm it.
+    monkeypatch.setattr(settings, "fraud_screening_enabled", True)
+    monkeypatch.setattr(settings, "fraud_model_enabled", False)
     monkeypatch.setattr(settings, "fraud_amount_threshold_cents", 1_000)
-    big = pay(client, "bob", 2_000, "n6").json()["id"]
-    fraud.check_transaction(big)
+    held = pay(client, "bob", 2_000, "n6").json()
+    assert held["status"] == "ON_HOLD"
     drain()
 
     assert _kinds(alice) == sorted(
@@ -71,13 +75,10 @@ def test_each_payment_outcome_notifies_the_right_people(client, accounts, monkey
             "funds_added",
             "payment_sent",
             "refund_received",
-            "payment_sent",
             "suspicious_payment",
         ]
     )
-    assert _kinds(bob) == sorted(
-        ["money_received", "money_received", "refund_sent", "money_received"]
-    )
+    assert _kinds(bob) == sorted(["money_received", "money_received", "refund_sent"])
     assert _kinds(root) == ["payment_flagged"]
 
 

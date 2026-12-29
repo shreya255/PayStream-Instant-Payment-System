@@ -16,6 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY app ./app
+# The trained fraud model. Without it payments are scored by the rules alone.
+COPY ml/artifacts ./ml/artifacts
 COPY --from=web /web/dist ./frontend/dist
 # Run as an ordinary user, not root.
 RUN useradd --create-home --uid 10001 paystream

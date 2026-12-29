@@ -3,13 +3,17 @@ the change is allowed, records it in the transaction's history and writes the ma
 event to the outbox, all in the caller's database transaction.
 
     INITIATED -> VALIDATING -> PENDING -> PROCESSING -> COMPLETED -> REFUND_PENDING -> REFUNDED
-                                  |            |  \\
-                                  |            |   UNKNOWN -> COMPLETED
-                                  |            |      \\
-                                  v            v       v
-                              CANCELLED      FAILED -> REVERSED
+                              ^   |  \\        |  \\
+                              |   |   ON_HOLD  |   UNKNOWN -> COMPLETED
+                              |   |   |   |    |      \\
+                              |   v   v   |    v       v
+                              | CANCELLED |  FAILED -> REVERSED
+                              +-----------+
 
 PENDING      money is held in the payer's wallet; not yet handed to the bank
+ON_HOLD      the fraud check stopped it before the bank: waiting for the payer to
+             confirm, a timed hold, or an analyst. Back to PENDING when cleared,
+             CANCELLED (hold released) when not
 PROCESSING   handed to the bank at least once
 UNKNOWN      the bank did not answer and could not be checked: the money stays held
              until reconciliation learns what the bank did
@@ -36,7 +40,8 @@ class IllegalTransition(ValueError):
 TRANSITIONS: dict[str, set[str]] = {
     Status.INITIATED: {Status.VALIDATING},
     Status.VALIDATING: {Status.PENDING},
-    Status.PENDING: {Status.PROCESSING, Status.CANCELLED},
+    Status.PENDING: {Status.PROCESSING, Status.CANCELLED, Status.ON_HOLD},
+    Status.ON_HOLD: {Status.PENDING, Status.CANCELLED},
     Status.PROCESSING: {Status.COMPLETED, Status.UNKNOWN, Status.FAILED},
     Status.UNKNOWN: {Status.COMPLETED, Status.FAILED},
     Status.FAILED: {Status.REVERSED},
@@ -45,7 +50,7 @@ TRANSITIONS: dict[str, set[str]] = {
 }
 FINAL = frozenset({Status.CANCELLED, Status.REVERSED, Status.REFUNDED})
 # The payer's money is reserved, waiting on the outcome.
-HOLDING = frozenset({Status.PENDING, Status.PROCESSING, Status.UNKNOWN})
+HOLDING = frozenset({Status.PENDING, Status.ON_HOLD, Status.PROCESSING, Status.UNKNOWN})
 UNSUCCESSFUL = frozenset({Status.FAILED, Status.REVERSED, Status.CANCELLED})
 
 # Which outbox topic each new status publishes to. Others publish nothing.

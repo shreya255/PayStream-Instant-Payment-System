@@ -23,6 +23,7 @@ PAYMENT_KINDS = {
     "refund_received",
     "refund_sent",
     "funds_added",
+    "budget_alert",
 }
 SECURITY_KINDS = {"suspicious_payment", "payment_flagged"}
 EMAIL_ATTEMPTS = 5

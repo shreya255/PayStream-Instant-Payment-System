@@ -28,6 +28,10 @@ celery_app.conf.update(
             "task": "paystream.reconcile_due",
             "schedule": max(5.0, settings.reconcile_interval_seconds),
         },
+        "release-fraud-holds": {
+            "task": "paystream.release_fraud_holds",
+            "schedule": max(5.0, settings.fraud_hold_check_interval_seconds),
+        },
         "retry-dead-letters": {"task": "paystream.retry_dead_letters", "schedule": 60.0},
         "deliver-notifications": {"task": "paystream.deliver_notifications", "schedule": 60.0},
         "maintenance": {"task": "paystream.maintenance", "schedule": 3600.0},
@@ -52,6 +56,11 @@ def publish_outbox(self) -> dict:
 @celery_app.task(name="paystream.reconcile_due", **_RETRY)
 def reconcile_due(self) -> dict:
     return jobs.run_job("reconcile_due")
+
+
+@celery_app.task(name="paystream.release_fraud_holds", **_RETRY)
+def release_fraud_holds(self) -> dict:
+    return jobs.run_job("release_fraud_holds")
 
 
 @celery_app.task(name="paystream.retry_dead_letters", **_RETRY)

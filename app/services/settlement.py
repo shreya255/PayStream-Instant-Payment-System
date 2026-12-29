@@ -325,7 +325,14 @@ def held_summary(db: Session) -> dict[str, int]:
         .where(Transaction.status.in_([*HOLDING, Status.REFUND_PENDING]))
         .group_by(Transaction.status, Transaction.needs_review)
     ).all()
-    out = {"pending": 0, "processing": 0, "unknown": 0, "needs_review": 0, "refund_pending": 0}
+    out = {
+        "pending": 0,
+        "on_hold": 0,
+        "processing": 0,
+        "unknown": 0,
+        "needs_review": 0,
+        "refund_pending": 0,
+    }
     for status, review, count in rows:
         if review:
             out["needs_review"] += count

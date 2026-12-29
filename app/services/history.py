@@ -28,12 +28,12 @@ Sender = aliased(Account, name="sender")
 Recipient = aliased(Account, name="recipient")
 
 FAILED_STATES = (Status.FAILED, Status.REVERSED, Status.CANCELLED)
-HELD_STATES = (Status.PENDING, Status.PROCESSING, Status.UNKNOWN)
+HELD_STATES = (Status.PENDING, Status.ON_HOLD, Status.PROCESSING, Status.UNKNOWN)
 REFUND_STATES = (Status.REFUND_PENDING, Status.REFUNDED)
 # Filter values that stand for several statuses, as the web app's filter shows them.
 STATUS_GROUPS = {
     "FAILED": FAILED_STATES,
-    "PENDING": (Status.PENDING, Status.PROCESSING),
+    "PENDING": (Status.PENDING, Status.ON_HOLD, Status.PROCESSING),
     "REFUNDED": REFUND_STATES,
 }
 CSV_ROW_LIMIT = 10_000
@@ -57,11 +57,17 @@ def party(account: Account) -> Party:
 
 def view(txn: Transaction, sender: Account, recipient: Account, me: int, admin=False) -> TxnView:
     outgoing = txn.from_account_id == me
+    # The fraud check is between PayStream and the payer: a payee sees a held payment
+    # as still processing, and learns nothing of its risk.
+    payer_or_staff = outgoing or admin
+    status = txn.status
+    if status == Status.ON_HOLD and not payer_or_staff:
+        status = Status.PENDING
     return TxnView(
         id=txn.id,
         reference=txn.reference or reference(txn.id),
         kind=txn.kind,
-        status=txn.status,
+        status=status,
         direction="out" if outgoing else "in",
         amount_cents=txn.amount_cents,
         description=txn.description,
@@ -83,6 +89,10 @@ def view(txn: Transaction, sender: Account, recipient: Account, me: int, admin=F
         needs_review=txn.needs_review if admin else None,
         reconcile_attempts=txn.reconcile_attempts if admin else None,
         next_check_at=txn.next_reconcile_at if admin else None,
+        risk_band=txn.risk_band if payer_or_staff else None,
+        risk_action=txn.risk_action if payer_or_staff else None,
+        hold_until=txn.hold_until if payer_or_staff and txn.status == Status.ON_HOLD else None,
+        risk_score=txn.risk_score if admin else None,
     )
 
 
@@ -118,24 +128,40 @@ def _actor_label(actor: str, viewer_user_id: int | None) -> str:
 
 
 def timeline(
-    db: Session, txn_id: int, viewer_user_id: int | None, admin: bool = False
+    db: Session,
+    txn_id: int,
+    viewer_user_id: int | None,
+    admin: bool = False,
+    payee_view: bool = False,
 ) -> list[TimelineEntry]:
-    """The payment's status changes, oldest first. Admins see who made each change."""
+    """The payment's status changes, oldest first. Admins see who made each change.
+
+    A payee does not see the fraud check: its holds are left out, and a payment it
+    stopped reads as cancelled before it was sent."""
     events = db.scalars(
         select(TransactionEvent)
         .where(TransactionEvent.transaction_id == txn_id)
         .order_by(TransactionEvent.id)
     ).all()
-    return [
-        TimelineEntry(
-            status=e.to_status,
-            previous_status=e.from_status,
-            reason=e.reason,
-            actor=e.actor if admin else _actor_label(e.actor, viewer_user_id),
-            at=e.created_at,
+    out = []
+    for e in events:
+        reason, actor = e.reason, e.actor
+        if payee_view and Status.ON_HOLD in (e.to_status, e.from_status):
+            if e.to_status != Status.CANCELLED:
+                continue
+            reason, actor = "cancelled before it was sent", "system"
+        out.append(
+            TimelineEntry(
+                status=e.to_status,
+                previous_status=Status.PENDING
+                if payee_view and reason != e.reason
+                else e.from_status,
+                reason=reason,
+                actor=actor if admin else _actor_label(actor, viewer_user_id),
+                at=e.created_at,
+            )
         )
-        for e in events
-    ]
+    return out
 
 
 # --- dashboard ----------------------------------------------------------------
@@ -342,6 +368,7 @@ STATUS_WORDS = {
     Status.VALIDATING: "Checking",
     Status.COMPLETED: "Completed",
     Status.PENDING: "Processing",
+    Status.ON_HOLD: "Security check",
     Status.PROCESSING: "Processing",
     Status.UNKNOWN: "Awaiting bank confirmation",
     Status.FAILED: "Failed",

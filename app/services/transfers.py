@@ -1,4 +1,5 @@
-"""Accepting a payment: checks, the hold on the payer's money, and the hand-off to settlement.
+"""Accepting a payment: checks, the hold on the payer's money, the fraud check, and the
+hand-off to settlement.
 
 reserve() is one database transaction. It locks the payer's wallet row, checks the
 balance, records the payment and posts the RESERVE journal, so two payments racing for
@@ -30,10 +31,23 @@ def submit(
     req: TransferRequest,
     bank: Bank,
     description: str | None = None,
+    device_id: str | None = None,
+    screen: bool = True,
 ) -> tuple[Transaction, bool]:
-    """Returns (txn, replayed). A replay returns the stored txn and touches nothing."""
-    txn, replayed = reserve(db, key, req, description)
-    return (txn, True) if replayed else (settle(db, txn, bank), False)
+    """Returns (txn, replayed). A replay returns the stored txn and touches nothing.
+
+    The fraud check runs after the money is held and before the bank sees the payment.
+    A payment it holds comes back ON_HOLD; see app.services.risk."""
+    txn, replayed = reserve(db, key, req, description, device_id=device_id)
+    if replayed:
+        return txn, True
+    if screen:
+        from app.services import risk
+
+        txn = risk.screen(db, txn)
+        if txn.status != Status.PENDING:
+            return txn, False
+    return settle(db, txn, bank), False
 
 
 def top_up(db: Session, key: str, req: TransferRequest) -> tuple[Transaction, bool]:
@@ -48,13 +62,19 @@ def reserve(
     req: TransferRequest,
     description: str | None = None,
     kind: TxnKind = TxnKind.TRANSFER,
+    device_id: str | None = None,
 ) -> tuple[Transaction, bool]:
     """Holds the payer's money and records a PENDING payment. Returns (txn, replayed)."""
-    return with_retries(db, lambda: _reserve(db, key, req, description, kind))
+    return with_retries(db, lambda: _reserve(db, key, req, description, kind, device_id))
 
 
 def _reserve(
-    db: Session, key: str, req: TransferRequest, description: str | None, kind: TxnKind
+    db: Session,
+    key: str,
+    req: TransferRequest,
+    description: str | None,
+    kind: TxnKind,
+    device_id: str | None,
 ) -> tuple[Transaction, bool]:
     existing = _find(db, key)
     if existing:
@@ -76,6 +96,7 @@ def _reserve(
         kind=kind,
         status=Status.INITIATED,
         correlation_id=get_correlation_id(),
+        device_id=device_id,
         **req.model_dump(),
     )
     db.add(txn)

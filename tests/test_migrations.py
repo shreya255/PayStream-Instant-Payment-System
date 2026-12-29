@@ -18,10 +18,29 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.db import make_engine
 from app.migrations import run_migrations
-from app.models import Account, Base, Beneficiary, Status, Transaction, User, utcnow
-from app.seed import DEMO_BENEFICIARIES, RESERVE_CENTS, SAMPLE_ACCOUNTS, seed, seed_demo
+from app.models import (
+    Account,
+    Base,
+    Beneficiary,
+    Budget,
+    RiskAssessment,
+    Status,
+    Transaction,
+    User,
+    utcnow,
+)
+from app.seed import (
+    DEMO_BENEFICIARIES,
+    DEMO_BUDGETS,
+    DEMO_SCREENED,
+    RESERVE_CENTS,
+    SAMPLE_ACCOUNTS,
+    seed,
+    seed_demo,
+)
 
 
 def legacy_tables(metadata: MetaData) -> tuple[Table, Table]:
@@ -92,7 +111,7 @@ def test_upgrades_a_0_1_database_and_keeps_its_data(tmp_path):
             None,
         )
         version = db.execute(text("select version_num from alembic_version")).scalar()
-    assert version == "0003"
+    assert version == "0004"
     assert {"users", "beneficiaries", "refresh_tokens"} <= set(inspect(engine).get_table_names())
     engine.dispose()
 
@@ -109,6 +128,10 @@ def test_migrations_build_the_same_schema_as_the_models(tmp_path):
 
 
 def test_demo_data_is_labelled_and_money_adds_up(tmp_path, monkeypatch):
+    # Rules only, so what the demo's burst of gift card payments gets is known: the
+    # payments after the fifth in a minute trip the velocity rule and wait for Bob.
+    monkeypatch.setattr(settings, "fraud_screening_enabled", True)
+    monkeypatch.setattr(settings, "fraud_model_enabled", False)
     engine = make_engine(f"sqlite:///{(tmp_path / 'demo.db').as_posix()}")
     run_migrations(engine)
     from app.db import SessionLocal
@@ -120,10 +143,17 @@ def test_demo_data_is_labelled_and_money_adds_up(tmp_path, monkeypatch):
         seed_demo(db)  # runs once
 
         users = db.scalars(select(User)).all()
-        assert len(users) == 5
+        assert len(users) == 6
         assert all(u.email.endswith("@demo.example.com") and "(demo)" in u.full_name for u in users)
         assert all(u.pin_hash for u in users)
         assert {u.email for u in users if u.role == "admin"} == {"admin@demo.example.com"}
+        assert {u.email for u in users if u.role == "fraud_analyst"} == {"analyst@demo.example.com"}
+        shops = db.scalars(select(Account).where(Account.handle.in_(["gifthub", "pixelarcade"])))
+        assert all("(demo shop)" in s.owner for s in shops)
+        assert db.scalar(select(func.count()).select_from(Budget)) == len(DEMO_BUDGETS)
+        # Every screened payment has its assessment; nothing scored was made up.
+        screened = db.scalar(select(func.count()).select_from(RiskAssessment))
+        assert screened == len(DEMO_SCREENED)
         assert db.scalar(select(func.count()).select_from(Beneficiary)) == len(DEMO_BENEFICIARIES)
 
         statuses = set(db.scalars(select(Transaction.status)))
@@ -135,7 +165,7 @@ def test_demo_data_is_labelled_and_money_adds_up(tmp_path, monkeypatch):
         in_accounts = db.scalar(select(func.sum(Account.balance_cents)))
         held = db.scalar(
             select(func.coalesce(func.sum(Transaction.amount_cents), 0)).where(
-                Transaction.status.in_([Status.PENDING, Status.UNKNOWN])
+                Transaction.status.in_([Status.PENDING, Status.UNKNOWN, Status.ON_HOLD])
             )
         )
         assert in_accounts + held == sum(c for _, c in SAMPLE_ACCOUNTS) + RESERVE_CENTS

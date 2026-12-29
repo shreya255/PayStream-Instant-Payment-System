@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Cookie,
     Depends,
     Header,
@@ -46,7 +45,17 @@ from app.schemas import (
     TxnView,
     WalletOut,
 )
-from app.services import audit, auth, fraud, history, refunds, settlement, transfers, users
+from app.services import (
+    audit,
+    auth,
+    devices,
+    history,
+    refunds,
+    risk,
+    settlement,
+    transfers,
+    users,
+)
 
 router = APIRouter(prefix="/api/v1")
 IdempotencyKey = Annotated[
@@ -326,7 +335,6 @@ def pay(
     body: PaymentIn,
     request: Request,
     response: Response,
-    background_tasks: BackgroundTasks,
     idempotency_key: IdempotencyKey,
     db: Db,
     user: CurrentUser,
@@ -342,7 +350,14 @@ def pay(
         from_account_id=wallet.id, to_account_id=payee.id, amount_cents=body.amount_cents
     )
     try:
-        txn, replayed = transfers.submit(db, idempotency_key, req, bank, body.description)
+        txn, replayed = transfers.submit(
+            db,
+            idempotency_key,
+            req,
+            bank,
+            body.description,
+            device_id=devices.fingerprint(request),
+        )
     except HTTPException as exc:
         if exc.detail == "insufficient funds":
             raise HTTPException(422, "Your balance is too low for this payment.") from exc
@@ -358,9 +373,12 @@ def pay(
             target_type="transaction",
             target_id=txn.id,
             request=request,
-            details={"amount_cents": txn.amount_cents, "status": txn.status},
+            details={
+                "amount_cents": txn.amount_cents,
+                "status": txn.status,
+                "risk_score": txn.risk_score,
+            },
         )
-        background_tasks.add_task(fraud.check_transaction, txn.id)
         saved = db.scalar(
             select(Beneficiary).where(
                 Beneficiary.user_id == user.id, Beneficiary.account_id == payee.id
@@ -369,10 +387,60 @@ def pay(
         if saved is not None:
             saved.last_used_at = utcnow()
     view = history.get_view(db, txn.id, wallet.id)
-    # End this read before the fraud check runs: on SQLite an open transaction holds the
-    # database's write lock, and the check writes from its own session.
     db.commit()
     return view
+
+
+def _own_held_payment(db: Db, txn_id: int, wallet: Account) -> Transaction:
+    txn = db.get(Transaction, txn_id)
+    if txn is None or txn.from_account_id != wallet.id:
+        raise HTTPException(404, "Transaction not found.")
+    return txn
+
+
+@router.post("/transactions/{txn_id}/confirm", response_model=TxnView, tags=["Payments"])
+def confirm_payment(
+    txn_id: int,
+    body: RefundIn,
+    request: Request,
+    db: Db,
+    user: CurrentUser,
+    wallet: Wallet,
+    bank: Bank,
+):
+    """Confirms that a payment held by the security check was really you. Needs your PIN."""
+    enforce("payment", user.id)
+    _own_held_payment(db, txn_id, wallet)
+    _check_pin(db, user, body.pin, request, "payment.confirm")
+    txn = risk.confirm_by_payer(db, txn_id, user, bank)
+    audit.record(
+        db,
+        "payment.confirmed",
+        actor_user_id=user.id,
+        target_type="transaction",
+        target_id=txn.id,
+        request=request,
+        details={"status": txn.status},
+    )
+    db.commit()
+    return history.get_view(db, txn.id, wallet.id)
+
+
+@router.post("/transactions/{txn_id}/cancel", response_model=TxnView, tags=["Payments"])
+def cancel_payment(txn_id: int, request: Request, db: Db, user: CurrentUser, wallet: Wallet):
+    """Cancels a payment that the security check is holding. The money comes back."""
+    _own_held_payment(db, txn_id, wallet)
+    txn = risk.cancel_by_payer(db, txn_id, user)
+    audit.record(
+        db,
+        "payment.cancelled",
+        actor_user_id=user.id,
+        target_type="transaction",
+        target_id=txn.id,
+        request=request,
+    )
+    db.commit()
+    return history.get_view(db, txn.id, wallet.id)
 
 
 def _check_pin(db: Db, user, pin: str, request: Request, purpose: str) -> None:
@@ -469,8 +537,10 @@ def get_transaction(txn_id: int, db: Db, user: CurrentUser, wallet: Wallet):
 )
 def get_timeline(txn_id: int, db: Db, user: CurrentUser, wallet: Wallet):
     """Every status the payment went through, with the reason, oldest first."""
-    _visible(db, txn_id, user, wallet)
-    return history.timeline(db, txn_id, user.id, admin=is_admin(user))
+    view = _visible(db, txn_id, user, wallet)
+    admin = is_admin(user)
+    payee_view = not admin and view.direction == "in"
+    return history.timeline(db, txn_id, user.id, admin=admin, payee_view=payee_view)
 
 
 @router.post("/transactions/{txn_id}/refund", response_model=TxnView, tags=["Transactions"])

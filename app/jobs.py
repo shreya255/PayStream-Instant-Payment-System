@@ -21,7 +21,7 @@ from app.events.consumers import retry_dead_letter
 from app.events.publisher import publish_outbox
 from app.infra.store import store
 from app.models import DeadLetter, ProcessedEvent, RefreshToken, utcnow
-from app.services import notifications, settlement
+from app.services import notifications, risk, settlement
 from app.services.bank import get_bank
 
 log = logging.getLogger("paystream.jobs")
@@ -44,6 +44,13 @@ def reconcile_due() -> dict[str, int]:
                 status = "ERROR"
             counts[status] = counts.get(status, 0) + 1
     return counts
+
+
+def release_fraud_holds() -> dict[str, int]:
+    """Moves on payments the fraud check held once their time is up: timed holds go to
+    the bank, unconfirmed or undecided ones go back to the payer."""
+    with SessionLocal() as db:
+        return risk.release_due(db, get_bank())
 
 
 def retry_dead_letters() -> dict[str, int]:
@@ -101,6 +108,10 @@ def maintenance() -> dict[str, int]:
 JOBS: dict[str, tuple[Callable[[], dict], Callable[[], float]]] = {
     "publish_outbox": (publish_outbox, lambda: settings.outbox_publish_interval_seconds),
     "reconcile_due": (reconcile_due, lambda: settings.reconcile_interval_seconds),
+    "release_fraud_holds": (
+        release_fraud_holds,
+        lambda: settings.fraud_hold_check_interval_seconds,
+    ),
     "retry_dead_letters": (retry_dead_letters, lambda: 60),
     "deliver_notifications": (deliver_notifications, lambda: 60),
     "maintenance": (maintenance, lambda: 3600),

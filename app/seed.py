@@ -14,6 +14,8 @@ from app.models import (
     Account,
     AccountKind,
     Beneficiary,
+    Budget,
+    RiskAssessment,
     Role,
     Transaction,
     TransactionEvent,
@@ -21,7 +23,7 @@ from app.models import (
     utcnow,
 )
 from app.schemas import TransferRequest
-from app.services import fraud, history, transfers
+from app.services import history, insights, transfers
 from app.services.auth import hash_secret
 from app.services.bank import SimulatedBank
 from app.services.settlement import BankStatus
@@ -50,6 +52,28 @@ DEMO_USERS = [
     ("dave", "Dave Patel (demo)", "dave"),
 ]
 DEMO_ADMIN = ("admin", "Ada Admin (demo)", "ada-admin")
+DEMO_ANALYST = ("analyst", "Ana Analyst (demo)", "ana-analyst")
+# Demo shops selling what fraudsters favour, for the fraud check's examples.
+# (name, handle, merchant category from app.ml.features)
+DEMO_SHOPS = [
+    ("GiftHub (demo shop)", "gifthub", "gift_cards"),
+    ("Pixel Arcade (demo shop)", "pixelarcade", "gaming"),
+]
+# Monthly budgets: (user, category, cents). insights.TOTAL is all spending.
+DEMO_BUDGETS = [
+    ("alice", insights.TOTAL, 300_000),
+    ("alice", "Food & drink", 4_000),
+    ("bob", "Transport", 5_000),
+]
+# Payments made at startup through the live fraud check, so the fraud dashboard has
+# real scores: two everyday ones, then a quick run of gift card buys by Bob from a
+# device he never used. Whatever the model and rules decide is what gets stored.
+# (from, to, cents, description, device)
+DEMO_SCREENED = [
+    ("carol", MERCHANT_HANDLE, 480, "Coffee", "seed-carol-phone"),
+    ("alice", "bob", 1_250, "Lunch", "seed-alice-laptop"),
+    *[("bob", "gifthub", 2_500, "Gift card", "seed-unknown-device")] * 7,
+]
 # Saved payees: (whose list, payee handle, nickname).
 DEMO_BENEFICIARIES = [
     ("alice", "carol", "Carol, flatmate"),
@@ -70,6 +94,11 @@ def seed(db: Session) -> None:
         update(Account)
         .where(Account.owner == MERCHANT, Account.handle.is_(None))
         .values(handle=MERCHANT_HANDLE, kind=AccountKind.MERCHANT)
+    )
+    db.execute(
+        update(Account)
+        .where(Account.owner == MERCHANT, Account.merchant_category.is_(None))
+        .values(merchant_category="food_drink")
     )
     db.commit()
 
@@ -132,12 +161,17 @@ DEMO_PAYMENTS = [
 
 
 def seed_demo(db: Session) -> None:
-    """Development only: demo users, an admin and sample payments. Runs once."""
+    """Development only: demo users, an admin, an analyst, shops, budgets and sample
+    payments. Each part is added once; a database seeded earlier gets the newer parts."""
     if not settings.is_development:
         raise RuntimeError("demo data is for development only")
-    if db.scalar(select(User.id).where(User.email.like(f"%@{DEMO_DOMAIN}"))) is not None:
-        return
+    if db.scalar(select(User.id).where(User.email.like(f"%@{DEMO_DOMAIN}"))) is None:
+        _demo_people_and_history(db)
+    _demo_analyst_shops_budgets(db)
+    _demo_screened_payments(db)
 
+
+def _demo_people_and_history(db: Session) -> None:
     password, pin = hash_secret(settings.demo_password), hash_secret(DEMO_PIN)
     by_handle: dict[str, Account] = {}
     for owner, name, handle in [*DEMO_USERS, DEMO_ADMIN]:
@@ -172,9 +206,11 @@ def seed_demo(db: Session) -> None:
                 to_account_id=by_handle[dst].id,
                 amount_cents=cents,
             )
-            txn, _ = transfers.submit(db, f"demo-seed-{i}", req, _ScriptedBank(outcome), note)
+            # Their stories are set in the past, before the fraud check: not screened.
+            txn, _ = transfers.submit(
+                db, f"demo-seed-{i}", req, _ScriptedBank(outcome), note, screen=False
+            )
             _backdate(db, txn.id, now - timedelta(days=days_ago, hours=i % 7, minutes=13 * i % 60))
-            fraud.check_transaction(txn.id)  # the same rules live payments go through
     finally:
         settings.settlement_backoff_seconds = backoff
 
@@ -190,6 +226,62 @@ def seed_demo(db: Session) -> None:
             )
         )
     db.commit()
+
+
+def _wallet(db: Session, handle: str) -> Account | None:
+    return db.scalar(select(Account).where(Account.handle == handle))
+
+
+def _demo_analyst_shops_budgets(db: Session) -> None:
+    owner, name, handle = DEMO_ANALYST
+    email = f"{owner}@{DEMO_DOMAIN}"
+    if db.scalar(select(User.id).where(User.email == email)) is None:
+        user = User(
+            email=email,
+            full_name=name,
+            password_hash=hash_secret(settings.demo_password),
+            pin_hash=hash_secret(DEMO_PIN),
+            role=Role.FRAUD_ANALYST,
+        )
+        db.add(user)
+        db.flush()
+        db.add(Account(owner=name, balance_cents=0, user_id=user.id, handle=handle))
+    for shop, handle, category in DEMO_SHOPS:
+        if _wallet(db, handle) is None:
+            db.add(
+                Account(
+                    owner=shop,
+                    balance_cents=0,
+                    handle=handle,
+                    kind=AccountKind.MERCHANT,
+                    merchant_category=category,
+                )
+            )
+    db.flush()
+    for who, category, cents in DEMO_BUDGETS:
+        user = db.scalar(select(User).where(User.email == f"{who}@{DEMO_DOMAIN}"))
+        if user is None:
+            continue
+        exists = db.scalar(
+            select(Budget.id).where(Budget.user_id == user.id, Budget.category == category)
+        )
+        if exists is None:
+            db.add(Budget(user_id=user.id, category=category, amount_cents=cents))
+    db.commit()
+
+
+def _demo_screened_payments(db: Session) -> None:
+    if not settings.fraud_screening_enabled:
+        return
+    if db.scalar(select(RiskAssessment.id).limit(1)) is not None:
+        return
+    bank = _ScriptedBank("ok")
+    for i, (src, dst, cents, note, device) in enumerate(DEMO_SCREENED):
+        payer, payee = _wallet(db, src), _wallet(db, dst)
+        if payer is None or payee is None or payer.balance_cents < cents:
+            continue
+        req = TransferRequest(from_account_id=payer.id, to_account_id=payee.id, amount_cents=cents)
+        transfers.submit(db, f"demo-screened-{i}", req, bank, note, device_id=device)
 
 
 def _backdate(db: Session, txn_id: int, when) -> None:
