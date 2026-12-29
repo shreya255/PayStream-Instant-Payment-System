@@ -125,6 +125,10 @@ def test_profile_password_and_pin(client):
         "/api/v1/me/password", json={"current_password": PASSWORD, "new_password": "y" * 12}
     )
     assert ok.status_code == 200
+    # Every session ends, this tab's old access token included; the reply signs it back in.
+    assert client.get("/api/v1/me").status_code == 401
+    client.headers["Authorization"] = f"Bearer {ok.json()['access_token']}"
+    assert client.get("/api/v1/me").status_code == 200
 
     assert client.put("/api/v1/me/pin", json={"pin": "12", "password": "y" * 12}).status_code == 422
     assert client.put("/api/v1/me/pin", json={"pin": "9999", "password": "z"}).status_code == 403

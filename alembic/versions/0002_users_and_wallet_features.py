@@ -1,4 +1,4 @@
-"""Day 1: users and sign-in, wallet handles, payment descriptions, saved payees.
+"""Users and sign-in, wallet handles, payment descriptions, saved payees.
 
 Only adds tables, nullable columns and columns with server defaults, so existing
 accounts and transactions keep their data.

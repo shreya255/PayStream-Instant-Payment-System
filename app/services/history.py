@@ -13,14 +13,29 @@ from fpdf import FPDF
 from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
-from app.models import Account, AccountKind, Status, Transaction, TxnKind, utcnow
-from app.schemas import DayPoint, MonthPoint, Party, SummaryOut, TxnPage, TxnView
+from app.models import (
+    Account,
+    AccountKind,
+    Status,
+    Transaction,
+    TransactionEvent,
+    TxnKind,
+    utcnow,
+)
+from app.schemas import DayPoint, MonthPoint, Party, SummaryOut, TimelineEntry, TxnPage, TxnView
 
 Sender = aliased(Account, name="sender")
 Recipient = aliased(Account, name="recipient")
 
-FAILED_STATES = (Status.FAILED, Status.REVERSED)
-HELD_STATES = (Status.PENDING, Status.UNKNOWN)
+FAILED_STATES = (Status.FAILED, Status.REVERSED, Status.CANCELLED)
+HELD_STATES = (Status.PENDING, Status.PROCESSING, Status.UNKNOWN)
+REFUND_STATES = (Status.REFUND_PENDING, Status.REFUNDED)
+# Filter values that stand for several statuses, as the web app's filter shows them.
+STATUS_GROUPS = {
+    "FAILED": FAILED_STATES,
+    "PENDING": (Status.PENDING, Status.PROCESSING),
+    "REFUNDED": REFUND_STATES,
+}
 CSV_ROW_LIMIT = 10_000
 
 
@@ -44,7 +59,7 @@ def view(txn: Transaction, sender: Account, recipient: Account, me: int, admin=F
     outgoing = txn.from_account_id == me
     return TxnView(
         id=txn.id,
-        reference=reference(txn.id),
+        reference=txn.reference or reference(txn.id),
         kind=txn.kind,
         status=txn.status,
         direction="out" if outgoing else "in",
@@ -55,8 +70,19 @@ def view(txn: Transaction, sender: Account, recipient: Account, me: int, admin=F
         recipient=party(recipient),
         attempts=txn.attempts,
         created_at=txn.created_at,
+        updated_at=txn.updated_at,
+        failure_reason=txn.failure_reason,
+        can_refund=(
+            not outgoing
+            and txn.to_account_id == me
+            and txn.kind == TxnKind.TRANSFER
+            and txn.status == Status.COMPLETED
+        ),
         fraud_flagged=txn.fraud_flagged if admin else None,
         fraud_reasons=txn.fraud_reasons if admin else None,
+        needs_review=txn.needs_review if admin else None,
+        reconcile_attempts=txn.reconcile_attempts if admin else None,
+        next_check_at=txn.next_reconcile_at if admin else None,
     )
 
 
@@ -77,6 +103,39 @@ def get_view(db: Session, txn_id: int, me: int, admin=False) -> TxnView | None:
     if not admin and me not in (txn.from_account_id, txn.to_account_id):
         return None
     return view(txn, sender, recipient, me, admin)
+
+
+def _actor_label(actor: str, viewer_user_id: int | None) -> str:
+    if actor.startswith("admin:"):
+        return "PayStream support"
+    if actor.startswith("user:"):
+        return (
+            "You"
+            if viewer_user_id is not None and actor == f"user:{viewer_user_id}"
+            else ("The other person")
+        )
+    return "PayStream"
+
+
+def timeline(
+    db: Session, txn_id: int, viewer_user_id: int | None, admin: bool = False
+) -> list[TimelineEntry]:
+    """The payment's status changes, oldest first. Admins see who made each change."""
+    events = db.scalars(
+        select(TransactionEvent)
+        .where(TransactionEvent.transaction_id == txn_id)
+        .order_by(TransactionEvent.id)
+    ).all()
+    return [
+        TimelineEntry(
+            status=e.to_status,
+            previous_status=e.from_status,
+            reason=e.reason,
+            actor=e.actor if admin else _actor_label(e.actor, viewer_user_id),
+            at=e.created_at,
+        )
+        for e in events
+    ]
 
 
 # --- dashboard ----------------------------------------------------------------
@@ -143,7 +202,7 @@ def summary(db: Session, account: Account) -> SummaryOut:
 
     return SummaryOut(
         balance_cents=account.balance_cents,
-        held_cents=_sum(db, out, Transaction.status.in_(HELD_STATES)),
+        held_cents=account.reserved_cents,
         received_cents=_sum(db, inc, done, Transaction.kind == TxnKind.TRANSFER),
         sent_cents=_sum(db, out, done),
         topped_up_cents=_sum(db, inc, done, Transaction.kind == TxnKind.TOP_UP),
@@ -160,6 +219,22 @@ def summary(db: Session, account: Account) -> SummaryOut:
     )
 
 
+def cached_summary(db: Session, account: Account) -> SummaryOut:
+    """summary(), cached briefly in the shared store. Any commit that changes one of this
+    wallet's payments or balances moves it to a new cache generation."""
+    from app.config import settings
+    from app.infra.store import store
+
+    generation = store.generation(f"summary:{account.id}")
+    key = f"summary:{account.id}:{generation}"
+    hit = store.cache_get(key)
+    if hit is not None:
+        return SummaryOut.model_validate(hit)
+    out = summary(db, account)
+    store.cache_set(key, out.model_dump(mode="json"), settings.summary_cache_seconds)
+    return out
+
+
 # --- history ------------------------------------------------------------------
 
 
@@ -167,7 +242,7 @@ def summary(db: Session, account: Account) -> SummaryOut:
 class HistoryFilter:
     q: str | None = None
     direction: str | None = None  # "in" | "out"
-    status: str | None = None  # a Status, or "FAILED" for failed and reversed
+    status: str | None = None  # a Status; FAILED, PENDING and REFUNDED also match their group
     kind: str | None = None
     date_from: date | None = None
     date_to: date | None = None
@@ -183,8 +258,8 @@ def _filtered(me: int, f: HistoryFilter) -> Select:
         conds.append(Transaction.from_account_id == me)
     elif f.direction == "in":
         conds.append(Transaction.to_account_id == me)
-    if f.status == "FAILED":
-        conds.append(Transaction.status.in_(FAILED_STATES))
+    if f.status in STATUS_GROUPS:
+        conds.append(Transaction.status.in_(STATUS_GROUPS[f.status]))
     elif f.status:
         conds.append(Transaction.status == f.status)
     if f.kind:
@@ -263,11 +338,17 @@ def csv_rows(db: Session, me: int, f: HistoryFilter) -> Iterator[str]:
 # --- receipts -----------------------------------------------------------------
 
 STATUS_WORDS = {
+    Status.INITIATED: "Received",
+    Status.VALIDATING: "Checking",
     Status.COMPLETED: "Completed",
     Status.PENDING: "Processing",
+    Status.PROCESSING: "Processing",
     Status.UNKNOWN: "Awaiting bank confirmation",
     Status.FAILED: "Failed",
     Status.REVERSED: "Failed, money returned to sender",
+    Status.CANCELLED: "Cancelled, money returned to sender",
+    Status.REFUND_PENDING: "Refund in progress",
+    Status.REFUNDED: "Refunded to sender",
 }
 
 

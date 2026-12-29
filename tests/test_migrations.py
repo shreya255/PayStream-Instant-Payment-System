@@ -1,3 +1,4 @@
+import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from sqlalchemy import (
@@ -91,7 +92,7 @@ def test_upgrades_a_0_1_database_and_keeps_its_data(tmp_path):
             None,
         )
         version = db.execute(text("select version_num from alembic_version")).scalar()
-    assert version == "0002"
+    assert version == "0003"
     assert {"users", "beneficiaries", "refresh_tokens"} <= set(inspect(engine).get_table_names())
     engine.dispose()
 
@@ -139,4 +140,62 @@ def test_demo_data_is_labelled_and_money_adds_up(tmp_path, monkeypatch):
         )
         assert in_accounts + held == sum(c for _, c in SAMPLE_ACCOUNTS) + RESERVE_CENTS
         assert db.scalar(select(func.min(Account.balance_cents))) >= 0
+        # The ledger agrees, entry by entry.
+        from app.services import ledger
+
+        report = ledger.verify(db)
+        assert report.balanced, report
+        assert report.owed_to_wallets_cents == sum(c for _, c in SAMPLE_ACCOUNTS) + RESERVE_CENTS
+    engine.dispose()
+
+
+def test_pre_ledger_payments_move_into_the_ledger(tmp_path):
+    """A database from before the ledger, with completed, held and sent-but-unanswered payments."""
+    from alembic import command
+    from app.migrations import alembic_config
+    from app.services import ledger
+
+    engine = make_engine(f"sqlite:///{(tmp_path / 'pre_ledger.db').as_posix()}")
+    cfg = alembic_config()
+    with engine.begin() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0002")
+        conn.execute(
+            text(
+                "INSERT INTO accounts (id, owner, balance_cents, kind) "
+                "VALUES (:i, :o, :b, 'PERSONAL')"
+            ),
+            [{"i": 1, "o": "alice", "b": 6_000}, {"i": 2, "o": "bob", "b": 1_000}],
+        )
+        rows = [  # Before the ledger, held money left the balance and was kept nowhere
+            ("done", 1, 2, 1_000, "COMPLETED", 1),
+            ("sent", 1, 2, 2_000, "PENDING", 1),  # handed to the bank: now PROCESSING
+            ("lost", 1, 2, 500, "UNKNOWN", 3),
+        ]
+        conn.execute(
+            text(
+                "INSERT INTO transactions (idempotency_key, from_account_id, to_account_id, "
+                "amount_cents, status, attempts, fraud_flagged, created_at, kind) "
+                "VALUES (:k, :f, :t, :a, :s, :n, 0, CURRENT_TIMESTAMP, 'TRANSFER')"
+            ),
+            [dict(zip("kftasn", r, strict=True)) for r in rows],
+        )
+
+    run_migrations(engine)
+
+    with Session(engine) as db:
+        txns = {t.idempotency_key: t for t in db.scalars(select(Transaction))}
+        assert txns["sent"].status == "PROCESSING"
+        assert {t.reference for t in txns.values()} == {"PS-00000001", "PS-00000002", "PS-00000003"}
+        assert txns["lost"].next_reconcile_at is not None  # checked again straight away
+        alice = db.get(Account, 1)
+        assert (alice.balance_cents, alice.reserved_cents) == (6_000, 2_500)
+        report = ledger.verify(db)
+        assert report.balanced, report
+        assert report.owed_to_wallets_cents == 6_000 + 2_500 + 1_000
+        # Ledger rows can't be edited, even with plain SQL.
+        with pytest.raises(Exception, match="append-only"):
+            db.execute(text("UPDATE ledger_entries SET amount_cents = 1"))
+        sql = db.execute(text("SELECT sql FROM sqlite_master WHERE name = 'accounts'")).scalar()
+        assert "ck_accounts_balance" in sql and "ck_accounts_reserved" in sql
     engine.dispose()

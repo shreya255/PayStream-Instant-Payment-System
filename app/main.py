@@ -1,48 +1,59 @@
 import logging
-import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import text
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import routes, v1
+from app.api import admin, notifications, routes, v1
 from app.config import settings
+from app.context import (
+    accept_correlation_id,
+    get_correlation_id,
+    reset_correlation_id,
+    set_correlation_id,
+)
 from app.db import SessionLocal, engine
+from app.events.publisher import backlog
+from app.infra.store import store
+from app.jobs import Scheduler
+from app.logging_setup import configure_logging
 from app.migrations import run_migrations
 from app.seed import seed, seed_demo
-from app.services import settlement
 
+configure_logging()
 log = logging.getLogger("paystream")
+access_log = logging.getLogger("paystream.access")
 
 STATIC = Path(__file__).parent / "static"
 DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
 
 
-def _reconcile_loop(stop: threading.Event) -> None:
-    """Rechecks payments still waiting on the bank. Stops with the server."""
-    while not stop.wait(settings.reconcile_interval_seconds):
-        try:
-            with SessionLocal() as db:
-                for txn_id in settlement.stuck_transaction_ids(db):
-                    settlement.reconcile(db, txn_id, settlement.get_bank())
-        except Exception:
-            log.exception("reconciliation pass failed")
-
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    settings.check()
     run_migrations(engine)
     with SessionLocal() as db:
         seed(db)
         if settings.is_development and settings.seed_demo_data:
             seed_demo(db)
-    stop = threading.Event()
-    if settings.reconcile_interval_seconds > 0:
-        threading.Thread(target=_reconcile_loop, args=(stop,), daemon=True).start()
+    scheduler = Scheduler()
+    if settings.run_jobs_in_process:
+        scheduler.start()  # outbox publishing, reconciliation, retries, maintenance
+    log.info(
+        "PayStream started: event bus %s, store %s, jobs %s",
+        settings.event_bus,
+        store.ping(),
+        "in process" if settings.run_jobs_in_process else "in Celery",
+    )
     yield
-    stop.set()
+    scheduler.shutdown()
 
 
 app = FastAPI(
@@ -67,6 +78,35 @@ NO_CSP = ("/docs", "/redoc", "/checkout.html")
 
 
 @app.middleware("http")
+async def request_context(request: Request, call_next):
+    """Gives each request an id (the caller's X-Request-ID if well formed), returns it,
+    and logs one line per request: method, path without query, status, duration."""
+    token = set_correlation_id(accept_correlation_id(request.headers.get("x-request-id")))
+    started = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        response.headers["X-Request-ID"] = get_correlation_id()
+        return response
+    finally:
+        if request.url.path.startswith(("/api/", "/transfers", "/accounts", "/fraud", "/health")):
+            access_log.info(
+                "%s %s %s",
+                request.method,
+                request.url.path,
+                status,
+                extra={
+                    "method": request.method,
+                    "path": request.url.path,
+                    "status": status,
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+                },
+            )
+        reset_correlation_id(token)
+
+
+@app.middleware("http")
 async def security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -83,7 +123,94 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+# --- errors: one shape everywhere ------------------------------------------------
+# "detail" stays as it always was, for existing clients; "error" adds a stable code and
+# the request id to quote when reporting a problem.
+
+_CODES = {
+    400: "bad_request",
+    401: "unauthenticated",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    409: "conflict",
+    422: "invalid_request",
+    429: "rate_limited",
+    503: "unavailable",
+}
+
+
+def _error(status: int, detail, message: str, headers=None) -> JSONResponse:
+    body = {
+        "detail": detail,
+        "error": {
+            "code": _CODES.get(status, "error"),
+            "message": message,
+            "request_id": get_correlation_id(),
+        },
+    }
+    return JSONResponse(jsonable_encoder(body), status_code=status, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_error(_request: Request, exc: StarletteHTTPException):
+    message = exc.detail if isinstance(exc.detail, str) else "The request failed."
+    return _error(exc.status_code, exc.detail, message, getattr(exc, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(_request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    first = errors[0] if errors else {}
+    where = ".".join(str(p) for p in first.get("loc", ())[1:]) or "request"
+    return _error(422, errors, f"{where}: {first.get('msg', 'is invalid')}")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(_request: Request, exc: Exception):
+    log.exception("unhandled error", exc_info=exc)
+    return _error(500, "Something went wrong on our side.", "Something went wrong on our side.")
+
+
+# --- health ---------------------------------------------------------------------
+
+
+@app.get("/health/live", tags=["Health"])
+def live():
+    """The process is up."""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["Health"])
+def ready():
+    """Ready for traffic: the database answers, and Redis too when configured. Kafka is
+    reported but not required: payments don't depend on it."""
+    checks: dict[str, object] = {}
+    healthy = True
+    try:
+        with SessionLocal() as db:
+            db.execute(
+                text("SELECT 1" if engine.dialect.name != "oracle" else "SELECT 1 FROM DUAL")
+            )
+            checks["outbox"] = backlog(db)
+            db.commit()
+        checks["database"] = "ok"
+    except Exception as exc:
+        checks["database"] = f"down: {type(exc).__name__}"
+        healthy = False
+    checks["store"] = store.ping()
+    if checks["store"] == "down":
+        healthy = False
+    checks["event_bus"] = settings.event_bus
+    return JSONResponse(
+        {"status": "ok" if healthy else "unavailable", "checks": checks},
+        status_code=200 if healthy else 503,
+    )
+
+
 app.include_router(v1.router)
+app.include_router(notifications.router)
+app.include_router(admin.router)
 app.include_router(routes.router)
 
 

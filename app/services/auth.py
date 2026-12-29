@@ -2,6 +2,7 @@
 
 import hashlib
 import secrets
+import time
 from datetime import datetime, timedelta
 
 import jwt
@@ -12,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.infra.store import store
 from app.models import RefreshToken, User, utcnow
 
 _hasher = PasswordHasher()
@@ -93,25 +95,34 @@ def set_pin(db: Session, user: User, pin: str) -> None:
 # --- access tokens ----------------------------------------------------------
 
 
-def create_access_token(user: User) -> str:
+def create_access_token(user: User, sid: str | None = None) -> str:
+    """A short-lived token. sid names the sign-in (refresh token family) it belongs to,
+    so signing out can end it before it expires."""
     now = utcnow()
     claims = {
         "sub": str(user.id),
         "role": user.role,
         "type": "access",
+        "jti": secrets.token_hex(8),
         "iat": now,
+        # Issue time in milliseconds: iat has whole seconds, too coarse to tell a token
+        # issued just before a password change from one issued just after it.
+        "ims": time.time_ns() // 1_000_000,
         "exp": now + timedelta(minutes=settings.access_token_minutes),
     }
+    if sid:
+        claims["sid"] = sid
     return jwt.encode(claims, settings.jwt_secret, algorithm=ALGORITHM)
 
 
-def user_id_from_access_token(token: str) -> int:
+def access_claims(token: str) -> dict:
+    """The token's claims if it is a valid, unexpired, not-revoked access token."""
     try:
         claims = jwt.decode(
             token,
             settings.jwt_secret,
             algorithms=[ALGORITHM],
-            options={"require": ["exp", "sub", "type"]},
+            options={"require": ["exp", "iat", "sub", "type"]},
         )
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(401, "Your session expired. Sign in again.") from exc
@@ -119,7 +130,23 @@ def user_id_from_access_token(token: str) -> int:
         raise HTTPException(401, "Invalid access token.") from exc
     if claims.get("type") != "access":
         raise HTTPException(401, "Invalid access token.")
-    return int(claims["sub"])
+    if claims.get("sid") and store.session_revoked(claims["sid"]):
+        raise HTTPException(401, "You signed out. Sign in again.")
+    before = store.tokens_revoked_before(int(claims["sub"]))
+    if before is not None and claims.get("ims", claims["iat"] * 1000) < before:
+        raise HTTPException(401, "Your session ended. Sign in again.")
+    return claims
+
+
+def user_id_from_access_token(token: str) -> int:
+    return int(access_claims(token)["sub"])
+
+
+def _end_access_tokens(user_id: int) -> None:
+    """Access tokens issued before now stop working, before they expire."""
+    store.revoke_tokens_before(
+        user_id, time.time_ns() // 1_000_000, ttl=settings.access_token_minutes * 60 + 60
+    )
 
 
 # --- refresh tokens ---------------------------------------------------------
@@ -129,25 +156,33 @@ def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def issue_refresh_token(db: Session, user_id: int, family: str | None = None) -> str:
+def issue_session(db: Session, user_id: int, family: str | None = None) -> tuple[str, str]:
+    """A new refresh token. Returns (token, family); the family names the sign-in."""
     token = secrets.token_urlsafe(32)
+    family = family or secrets.token_hex(16)
     db.add(
         RefreshToken(
             user_id=user_id,
             token_hash=_digest(token),
-            family=family or secrets.token_hex(16),
+            family=family,
             expires_at=utcnow() + timedelta(days=settings.refresh_token_days),
         )
     )
     db.commit()
-    return token
+    return token, family
 
 
-def rotate_refresh_token(db: Session, token: str) -> tuple[User, str]:
-    """Spends a refresh token and returns its user and a new token from the same family.
+def issue_refresh_token(db: Session, user_id: int, family: str | None = None) -> str:
+    return issue_session(db, user_id, family)[0]
 
-    A token that was already spent means it was copied: the whole family is revoked,
-    which signs out both the thief and the real user.
+
+def rotate_refresh_token(db: Session, token: str) -> tuple[User, str, str]:
+    """Spends a refresh token. Returns its user, a new token from the same family, and
+    the family.
+
+    A token spent again means it was copied: the whole family is revoked, which signs
+    out both the thief and the real user. (Browser tabs share one cookie, so the web app
+    refreshes one tab at a time: see refreshOnce in frontend/src/lib/api.ts.)
     """
     row = db.scalar(
         select(RefreshToken).where(RefreshToken.token_hash == _digest(token)).with_for_update()
@@ -155,22 +190,27 @@ def rotate_refresh_token(db: Session, token: str) -> tuple[User, str]:
     if row is None:
         db.rollback()
         raise HTTPException(401, "Sign in again.")
-    if row.revoked_at is not None:
-        revoke_family(db, row.family)
-        raise HTTPException(401, "Sign in again.")
     if row.expires_at <= utcnow():
         db.rollback()
         raise HTTPException(401, "Your session expired. Sign in again.")
-    row.revoked_at = utcnow()
+    if row.revoked_at is not None:
+        revoke_family(db, row.family)
+        raise HTTPException(401, "Sign in again.")
+    row.revoked_at = row.rotated_at = utcnow()
     user = db.get(User, row.user_id)
     db.commit()
-    return user, issue_refresh_token(db, row.user_id, row.family)
+    return user, issue_refresh_token(db, row.user_id, row.family), row.family
 
 
-def revoke_refresh_token(db: Session, token: str) -> None:
+def revoke_refresh_token(db: Session, token: str) -> tuple[str, int] | None:
+    """Signs out the sign-in this token belongs to. Returns its family and user."""
     row = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == _digest(token)))
-    if row is not None:
-        revoke_family(db, row.family)
+    if row is None:
+        db.rollback()
+        return None
+    family, user_id = row.family, row.user_id
+    revoke_family(db, family)
+    return family, user_id
 
 
 def revoke_family(db: Session, family: str) -> None:
@@ -180,6 +220,8 @@ def revoke_family(db: Session, family: str) -> None:
         .values(revoked_at=utcnow())
     )
     db.commit()
+    # Its access tokens stop working too, not just when they expire.
+    store.revoke_session(family, ttl=settings.access_token_minutes * 60 + 60)
 
 
 def revoke_all(db: Session, user_id: int) -> None:
@@ -189,3 +231,4 @@ def revoke_all(db: Session, user_id: int) -> None:
         .values(revoked_at=utcnow())
     )
     db.commit()
+    _end_access_tokens(user_id)

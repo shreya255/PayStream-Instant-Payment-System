@@ -7,3 +7,8 @@ argon2-cffi>=23.1
 PyJWT>=2.8
 email-validator>=2.1
 fpdf2>=2.8
+# Events, shared state, background jobs, live notifications
+redis>=5.0
+celery>=5.4
+confluent-kafka>=2.5
+websockets>=13

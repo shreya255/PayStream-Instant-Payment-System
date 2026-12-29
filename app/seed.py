@@ -10,10 +10,20 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Account, AccountKind, Beneficiary, Role, User, utcnow
+from app.models import (
+    Account,
+    AccountKind,
+    Beneficiary,
+    Role,
+    Transaction,
+    TransactionEvent,
+    User,
+    utcnow,
+)
 from app.schemas import TransferRequest
 from app.services import fraud, history, transfers
 from app.services.auth import hash_secret
+from app.services.bank import SimulatedBank
 from app.services.settlement import BankStatus
 
 MERCHANT = "Corner Café"  # the demo shop at /checkout.html is paid into this account
@@ -65,19 +75,35 @@ def seed(db: Session) -> None:
 
 
 class _ScriptedBank:
-    """Gives each seeded payment a chosen outcome."""
+    """Gives each seeded payment a chosen outcome, without waiting on timeouts.
+
+    The outcomes that stay open are written to the simulated bank's own records, so the
+    reconciler later finds what the story says: "delayed" settles after
+    BANK_DELAY_SECONDS, and "outage" is a .64 amount, whose outage ends after
+    BANK_OUTAGE_SECONDS with the bank saying it never got the payment.
+    """
 
     def __init__(self, outcome: str) -> None:
         self.outcome = outcome
+        self.bank = SimulatedBank()
 
     def send(self, txn_id: int, amount_cents: int) -> None:
-        if self.outcome != "ok":
+        if self.outcome == "ok":
+            self.bank._contact(txn_id, amount_cents, book=True)
+            return
+        if self.outcome == "delayed":
+            self.bank._contact(
+                txn_id, amount_cents, book=True, settles_in=settings.bank_delay_seconds
+            )
             raise TimeoutError
+        if self.outcome == "outage":
+            self.bank.send(txn_id, amount_cents)  # a .64 amount: raises ConnectionError
+        raise TimeoutError  # "not_found": the bank never gets it
 
     def status(self, txn_id: int) -> BankStatus:
-        if self.outcome == "unreachable":
-            raise TimeoutError
-        return BankStatus.NOT_FOUND
+        if self.outcome == "not_found":
+            return BankStatus.NOT_FOUND
+        return self.bank.status(txn_id)
 
 
 # (from, to, cents, days ago, description, outcome)
@@ -100,7 +126,8 @@ DEMO_PAYMENTS = [
     ("alice", "dave", 3_000, 6, "Book club", "not_found"),
     ("alice", MERCHANT_HANDLE, 1_420, 4, "Coffee", "ok"),
     ("alice", "bob", 8_800, 2, "Concert", "ok"),
-    ("alice", "carol", 4_000, 1, "Plants", "unreachable"),
+    ("carol", "bob", 2_563, 1, "Bike repair", "delayed"),  # .63: settles a minute after start
+    ("alice", "carol", 4_064, 1, "Plants", "outage"),  # .64: held, then given back
 ]
 
 
@@ -146,8 +173,7 @@ def seed_demo(db: Session) -> None:
                 amount_cents=cents,
             )
             txn, _ = transfers.submit(db, f"demo-seed-{i}", req, _ScriptedBank(outcome), note)
-            txn.created_at = now - timedelta(days=days_ago, hours=i % 7, minutes=13 * i % 60)
-            db.commit()
+            _backdate(db, txn.id, now - timedelta(days=days_ago, hours=i % 7, minutes=13 * i % 60))
             fraud.check_transaction(txn.id)  # the same rules live payments go through
     finally:
         settings.settlement_backoff_seconds = backoff
@@ -162,5 +188,33 @@ def seed_demo(db: Session) -> None:
                 nickname=nickname,
                 last_used_at=history.last_paid_at(db, wallet.id, saved.id),
             )
+        )
+    db.commit()
+
+
+def _backdate(db: Session, txn_id: int, when) -> None:
+    """Moves a demo payment and its status history to its story's date, so charts and
+    timelines read naturally. Ledger journals keep the time they were really posted:
+    they are append-only, and the ledger records when money moved in this database."""
+    # Plain UPDATEs, computed here: date arithmetic in SQL differs between databases.
+    created, updated = db.execute(
+        select(Transaction.created_at, Transaction.updated_at).where(Transaction.id == txn_id)
+    ).one()
+    shift = when - created
+    db.execute(
+        update(Transaction)
+        .where(Transaction.id == txn_id)
+        .values(created_at=when, updated_at=(updated or created) + shift)
+    )
+    events = db.execute(
+        select(TransactionEvent.id, TransactionEvent.created_at).where(
+            TransactionEvent.transaction_id == txn_id
+        )
+    ).all()
+    for event_id, at in events:
+        db.execute(
+            update(TransactionEvent)
+            .where(TransactionEvent.id == event_id)
+            .values(created_at=at + shift)
         )
     db.commit()

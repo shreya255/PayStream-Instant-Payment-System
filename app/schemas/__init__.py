@@ -197,9 +197,16 @@ class TxnView(BaseModel):
     recipient: Party
     attempts: int
     created_at: UtcDatetime
+    updated_at: UtcDatetime | None = None
+    failure_reason: str | None = None
+    # True when the viewer received this payment and can still refund it.
+    can_refund: bool = False
     # Only filled in for admins.
     fraud_flagged: bool | None = None
     fraud_reasons: str | None = None
+    needs_review: bool | None = None
+    reconcile_attempts: int | None = None
+    next_check_at: UtcDatetime | None = None
 
 
 class SummaryOut(BaseModel):
@@ -269,3 +276,170 @@ class RecentPayeeOut(BaseModel):
     handle: str
     display_name: str
     last_paid_at: UtcDatetime
+
+
+# ---------------------------------------------------------------------------
+# Payment history, refunds and notifications
+# ---------------------------------------------------------------------------
+
+
+class TimelineEntry(BaseModel):
+    status: str
+    previous_status: str | None
+    reason: str | None
+    actor: str  # "PayStream", "You", "Support"; admins see the raw actor
+    at: UtcDatetime
+
+
+class RefundIn(BaseModel):
+    pin: Pin
+
+
+class NotificationOut(BaseModel):
+    id: int
+    kind: str
+    title: str
+    body: str
+    transaction_id: int | None
+    created_at: UtcDatetime
+    read: bool
+
+
+class NotificationPage(BaseModel):
+    items: list[NotificationOut]
+    unread: int
+    # Pass as before_id to get the next (older) page; null at the end.
+    next_before_id: int | None
+
+
+class UnreadOut(BaseModel):
+    unread: int
+
+
+class ReadIn(BaseModel):
+    read: bool = True
+
+
+class WsTicketOut(BaseModel):
+    ticket: str
+    expires_in: int
+
+
+# ---------------------------------------------------------------------------
+# Administration
+# ---------------------------------------------------------------------------
+
+
+class ResolveIn(BaseModel):
+    outcome: Literal["COMPLETED", "FAILED"]
+    note: Annotated[
+        str, StringConstraints(min_length=10, max_length=200), AfterValidator(_one_line)
+    ]
+
+
+class CheckOut(BaseModel):
+    transaction_id: int
+    reference: str | None = None
+    attempt: int
+    bank_status: str
+    outcome: str
+    actor: str
+    note: str | None
+    next_attempt_at: UtcDatetime | None
+    created_at: UtcDatetime
+
+
+class EntryOut(BaseModel):
+    account: str
+    account_name: str
+    side: Literal["debit", "credit"]
+    amount_cents: int
+
+
+class JournalOut(BaseModel):
+    reference: str
+    kind: str
+    created_at: UtcDatetime
+    reverses: str | None
+    entries: list[EntryOut]
+
+
+class BankRecordOut(BaseModel):
+    scenario: str
+    booked: bool
+    first_contact_at: UtcDatetime
+    settles_at: UtcDatetime | None
+
+
+class AdminTxnDetail(BaseModel):
+    transaction: TxnView
+    timeline: list[TimelineEntry]
+    journals: list[JournalOut]
+    checks: list[CheckOut]
+    bank: BankRecordOut | None
+
+
+class ReconciliationOut(BaseModel):
+    counts: dict[str, int]
+    held: list[TxnView]
+    recent_checks: list[CheckOut]
+
+
+class ResolveOut(BaseModel):
+    transaction: TxnView
+    decided_by: Literal["bank", "admin"]
+
+
+class LedgerReportOut(BaseModel):
+    balanced: bool
+    journals: int
+    total_debits_cents: int
+    total_credits_cents: int
+    cash_cents: int
+    settlement_cents: int
+    owed_to_wallets_cents: int
+    unbalanced_journals: list[str]
+    account_mismatches: list[str]
+    wallet_mismatches: list[str]
+    hold_mismatches: list[str]
+
+
+class DeadLetterOut(BaseModel):
+    id: int
+    consumer: str
+    topic: str
+    event_id: str | None
+    error: str
+    attempts: int
+    created_at: UtcDatetime
+    last_retry_at: UtcDatetime | None
+    resolved_at: UtcDatetime | None
+
+
+class AuditOut(BaseModel):
+    id: int
+    actor: str | None
+    action: str
+    outcome: str
+    target_type: str | None
+    target_id: str | None
+    ip: str | None
+    request_id: str | None
+    details: str | None
+    created_at: UtcDatetime
+
+
+class AuditPage(BaseModel):
+    items: list[AuditOut]
+    next_before_id: int | None
+
+
+class SystemOut(BaseModel):
+    database: str
+    store: str
+    event_bus: str
+    jobs_in_process: bool
+    outbox: dict[str, int]
+    dead_letters_open: int
+    reconciliation: dict[str, int]
+    jobs: dict[str, dict]

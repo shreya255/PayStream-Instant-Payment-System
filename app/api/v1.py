@@ -19,9 +19,10 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.api.deps import Admin, CurrentUser, Db, Wallet, is_admin
+from app.api.deps import CurrentUser, Db, Wallet, is_admin
+from app.api.limits import enforce, ip_of
 from app.config import settings
-from app.models import Account, AccountKind, Beneficiary, Status, Transaction, TxnKind, utcnow
+from app.models import Account, AccountKind, Beneficiary, Transaction, TxnKind, User, utcnow
 from app.schemas import (
     BeneficiaryIn,
     BeneficiaryOut,
@@ -34,8 +35,10 @@ from app.schemas import (
     ProfileIn,
     RecentPayeeOut,
     RecipientOut,
+    RefundIn,
     RegisterIn,
     SummaryOut,
+    TimelineEntry,
     TokenOut,
     TopUpIn,
     TransferRequest,
@@ -43,7 +46,7 @@ from app.schemas import (
     TxnView,
     WalletOut,
 )
-from app.services import auth, fraud, history, settlement, transfers, users
+from app.services import audit, auth, fraud, history, refunds, settlement, transfers, users
 
 router = APIRouter(prefix="/api/v1")
 IdempotencyKey = Annotated[
@@ -64,14 +67,14 @@ SESSION_HINT = "ps_has_session"
 
 
 def _sign_in(db: Db, response: Response, user, family: str | None = None) -> TokenOut:
-    token = auth.issue_refresh_token(db, user.id, family)
+    token, family = auth.issue_session(db, user.id, family)
     _set_refresh_cookie(response, token)
-    return _tokens(db, user)
+    return _tokens(db, user, family)
 
 
-def _tokens(db: Db, user) -> TokenOut:
+def _tokens(db: Db, user, sid: str) -> TokenOut:
     return TokenOut(
-        access_token=auth.create_access_token(user),
+        access_token=auth.create_access_token(user, sid),
         expires_in=settings.access_token_minutes * 60,
         user=users.me_out(user, users.wallet_of(db, user)),
     )
@@ -114,14 +117,32 @@ def _same_site_request(request: Request) -> None:
 
 
 @router.post("/auth/register", response_model=TokenOut, status_code=201, tags=["Sign-in"])
-def register(body: RegisterIn, response: Response, db: Db):
+def register(body: RegisterIn, request: Request, response: Response, db: Db):
+    enforce("register", ip_of(request))
     user, _ = users.register(db, body)
+    audit.record(db, "auth.register", actor_user_id=user.id, request=request)
     return _sign_in(db, response, user)
 
 
 @router.post("/auth/login", response_model=TokenOut, tags=["Sign-in"])
-def login(body: LoginIn, response: Response, db: Db):
-    user = auth.authenticate(db, str(body.email), body.password)
+def login(body: LoginIn, request: Request, response: Response, db: Db):
+    email = str(body.email).strip().lower()
+    enforce("login", ip_of(request), email)
+    try:
+        user = auth.authenticate(db, email, body.password)
+    except HTTPException as exc:
+        db.rollback()
+        known = db.scalar(select(User.id).where(User.email == email))
+        audit.record(
+            db,
+            "auth.login",
+            "locked" if exc.status_code == 429 else "failed",
+            actor_user_id=known,
+            request=request,
+        )
+        db.commit()
+        raise
+    audit.record(db, "auth.login", actor_user_id=user.id, request=request)
     return _sign_in(db, response, user)
 
 
@@ -133,11 +154,12 @@ def refresh(
     ps_refresh: Annotated[str | None, Cookie()] = None,
 ):
     _same_site_request(request)
+    enforce("refresh", ip_of(request))
     if not ps_refresh:
         raise HTTPException(401, "Sign in to continue.")
-    user, token = auth.rotate_refresh_token(db, ps_refresh)
+    user, token, family = auth.rotate_refresh_token(db, ps_refresh)
     _set_refresh_cookie(response, token)
-    return _tokens(db, user)
+    return _tokens(db, user, family)
 
 
 @router.post("/auth/logout", status_code=204, tags=["Sign-in"])
@@ -149,7 +171,17 @@ def logout(
 ):
     _same_site_request(request)
     if ps_refresh:
-        auth.revoke_refresh_token(db, ps_refresh)
+        ended = auth.revoke_refresh_token(db, ps_refresh)
+        if ended:
+            family, user_id = ended
+            audit.record(
+                db,
+                "auth.logout",
+                actor_user_id=user_id,
+                request=request,
+                details={"session": family[:8]},
+            )
+            db.commit()
     _clear_cookies(response)
 
 
@@ -172,19 +204,29 @@ def update_me(body: ProfileIn, db: Db, user: CurrentUser, wallet: Wallet):
 
 
 @router.post("/me/password", response_model=TokenOut, tags=["Profile"])
-def change_password(body: PasswordChangeIn, response: Response, db: Db, user: CurrentUser):
+def change_password(
+    body: PasswordChangeIn, request: Request, response: Response, db: Db, user: CurrentUser
+):
     if not auth.verify_secret(user.password_hash, body.current_password):
+        audit.record(
+            db, "profile.password_change", "denied", actor_user_id=user.id, request=request
+        )
+        db.commit()
         raise HTTPException(403, "Your current password is incorrect.")
     user.password_hash = auth.hash_secret(body.new_password)
+    audit.record(db, "profile.password_change", actor_user_id=user.id, request=request)
     db.commit()
-    auth.revoke_all(db, user.id)  # signs out every other device
-    return _sign_in(db, response, user)
+    auth.revoke_all(db, user.id)  # signs out every device, this one included
+    return _sign_in(db, response, user)  # then signs this one back in
 
 
 @router.put("/me/pin", status_code=204, tags=["Profile"])
-def set_pin(body: PinSetIn, db: Db, user: CurrentUser):
+def set_pin(body: PinSetIn, request: Request, db: Db, user: CurrentUser):
     if not auth.verify_secret(user.password_hash, body.password):
+        audit.record(db, "profile.pin_change", "denied", actor_user_id=user.id, request=request)
+        db.commit()
         raise HTTPException(403, "Your password is incorrect.")
+    audit.record(db, "profile.pin_change", actor_user_id=user.id, request=request)
     auth.set_pin(db, user, body.pin)
 
 
@@ -192,20 +234,21 @@ def set_pin(body: PinSetIn, db: Db, user: CurrentUser):
 
 
 @router.get("/wallet", response_model=WalletOut, tags=["Wallet"])
-def wallet(db: Db, wallet: Wallet):
-    held = history.summary(db, wallet).held_cents
+def wallet(wallet: Wallet):
     return WalletOut(
         account_id=wallet.id,
         handle=wallet.handle,
         display_name=wallet.owner,
         balance_cents=wallet.balance_cents,
-        held_cents=held,
+        held_cents=wallet.reserved_cents,
     )
 
 
 @router.get("/wallet/summary", response_model=SummaryOut, tags=["Wallet"])
 def wallet_summary(db: Db, wallet: Wallet):
-    return history.summary(db, wallet)
+    """Dashboard figures. Cached for a few seconds; any change to this wallet's money or
+    payments invalidates it at once."""
+    return history.cached_summary(db, wallet)
 
 
 def _reserve_account(db: Db) -> Account:
@@ -217,8 +260,15 @@ def _reserve_account(db: Db) -> Account:
 
 @router.post("/wallet/top-up", response_model=TxnView, status_code=201, tags=["Wallet"])
 def top_up(
-    body: TopUpIn, response: Response, idempotency_key: IdempotencyKey, db: Db, wallet: Wallet
+    body: TopUpIn,
+    request: Request,
+    response: Response,
+    idempotency_key: IdempotencyKey,
+    db: Db,
+    user: CurrentUser,
+    wallet: Wallet,
 ):
+    enforce("top_up", user.id)
     if body.amount_cents > settings.demo_topup_max_cents:
         limit = history.format_cents(settings.demo_topup_max_cents)
         raise HTTPException(422, f"Add at most {limit} of demo funds at a time.")
@@ -236,6 +286,17 @@ def top_up(
     if replayed:
         response.status_code = 200
         response.headers["Idempotent-Replayed"] = "true"
+    else:
+        audit.record(
+            db,
+            "wallet.top_up",
+            actor_user_id=user.id,
+            target_type="transaction",
+            target_id=txn.id,
+            request=request,
+            details={"amount_cents": txn.amount_cents},
+        )
+        db.commit()
     return history.get_view(db, txn.id, wallet.id)
 
 
@@ -263,6 +324,7 @@ def find_recipient(handle: str, db: Db, wallet: Wallet):
 @router.post("/payments", response_model=TxnView, status_code=201, tags=["Payments"])
 def pay(
     body: PaymentIn,
+    request: Request,
     response: Response,
     background_tasks: BackgroundTasks,
     idempotency_key: IdempotencyKey,
@@ -271,10 +333,11 @@ def pay(
     wallet: Wallet,
     bank: Bank,
 ):
+    enforce("payment", user.id)
     payee = _payee(db, body.to_handle)
     if payee.id == wallet.id:
         raise HTTPException(422, "You can't send money to yourself.")
-    auth.check_pin(db, user, body.pin)
+    _check_pin(db, user, body.pin, request, "payment")
     req = TransferRequest(
         from_account_id=wallet.id, to_account_id=payee.id, amount_cents=body.amount_cents
     )
@@ -288,6 +351,15 @@ def pay(
         response.status_code = 200
         response.headers["Idempotent-Replayed"] = "true"
     else:
+        audit.record(
+            db,
+            "payment.submit",
+            actor_user_id=user.id,
+            target_type="transaction",
+            target_id=txn.id,
+            request=request,
+            details={"amount_cents": txn.amount_cents, "status": txn.status},
+        )
         background_tasks.add_task(fraud.check_transaction, txn.id)
         saved = db.scalar(
             select(Beneficiary).where(
@@ -303,13 +375,41 @@ def pay(
     return view
 
 
+def _check_pin(db: Db, user, pin: str, request: Request, purpose: str) -> None:
+    try:
+        auth.check_pin(db, user, pin)
+    except HTTPException as exc:
+        if exc.status_code in (403, 429):
+            db.rollback()
+            audit.record(
+                db,
+                f"{purpose}.pin_rejected",
+                "locked" if exc.status_code == 429 else "denied",
+                actor_user_id=user.id,
+                request=request,
+            )
+            db.commit()
+        raise
+
+
 # --- transactions -------------------------------------------------------------
 
 
 def history_filter(
     q: Annotated[str | None, Query(max_length=100)] = None,
     direction: Literal["in", "out"] | None = None,
-    status: Literal["COMPLETED", "PENDING", "UNKNOWN", "FAILED", "REVERSED"] | None = None,
+    status: Literal[
+        "COMPLETED",
+        "PENDING",
+        "PROCESSING",
+        "UNKNOWN",
+        "FAILED",
+        "REVERSED",
+        "CANCELLED",
+        "REFUND_PENDING",
+        "REFUNDED",
+    ]
+    | None = None,
     kind: Literal["TRANSFER", "TOP_UP"] | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
@@ -362,6 +462,37 @@ def _visible(db: Db, txn_id: int, user, wallet: Account) -> TxnView:
 @router.get("/transactions/{txn_id}", response_model=TxnView, tags=["Transactions"])
 def get_transaction(txn_id: int, db: Db, user: CurrentUser, wallet: Wallet):
     return _visible(db, txn_id, user, wallet)
+
+
+@router.get(
+    "/transactions/{txn_id}/timeline", response_model=list[TimelineEntry], tags=["Transactions"]
+)
+def get_timeline(txn_id: int, db: Db, user: CurrentUser, wallet: Wallet):
+    """Every status the payment went through, with the reason, oldest first."""
+    _visible(db, txn_id, user, wallet)
+    return history.timeline(db, txn_id, user.id, admin=is_admin(user))
+
+
+@router.post("/transactions/{txn_id}/refund", response_model=TxnView, tags=["Transactions"])
+def refund(
+    txn_id: int, body: RefundIn, request: Request, db: Db, user: CurrentUser, wallet: Wallet
+):
+    """Gives a completed payment you received back to the person who sent it."""
+    enforce("refund", user.id)
+    _visible(db, txn_id, user, wallet)  # 404 for strangers
+    _check_pin(db, user, body.pin, request, "refund")
+    txn = refunds.request(db, txn_id, wallet.id, user.id)
+    audit.record(
+        db,
+        "payment.refund",
+        actor_user_id=user.id,
+        target_type="transaction",
+        target_id=txn.id,
+        request=request,
+        details={"amount_cents": txn.amount_cents, "status": txn.status},
+    )
+    db.commit()
+    return history.get_view(db, txn.id, wallet.id)
 
 
 @router.get(
@@ -469,35 +600,3 @@ def recent_payees(db: Db, wallet: Wallet):
         for i, t in latest.items()
         if accounts[i].handle
     ]
-
-
-# --- administration -----------------------------------------------------------
-
-
-@router.get("/admin/review", tags=["Administration"])
-def review_queue(db: Db, admin: Admin) -> dict[str, list[TxnView]]:
-    """Transfers the fraud rules flagged, and payments still waiting on the bank."""
-
-    def views(ids: list[int]) -> list[TxnView]:
-        return [history.get_view(db, i, 0, admin=True) for i in ids]
-
-    flagged = db.scalars(
-        select(Transaction.id).where(Transaction.fraud_flagged).order_by(Transaction.id.desc())
-    ).all()
-    held = db.scalars(
-        select(Transaction.id)
-        .where(Transaction.status.in_([Status.PENDING, Status.UNKNOWN]))
-        .order_by(Transaction.id.desc())
-    ).all()
-    return {"flagged": views(list(flagged)[:100]), "held": views(list(held)[:100])}
-
-
-@router.post(
-    "/admin/transactions/{txn_id}/reconcile", response_model=TxnView, tags=["Administration"]
-)
-def reconcile(txn_id: int, db: Db, admin: Admin, bank: Bank):
-    try:
-        settlement.reconcile(db, txn_id, bank)
-    except LookupError as exc:
-        raise HTTPException(404, "Transaction not found.") from exc
-    return history.get_view(db, txn_id, 0, admin=True)

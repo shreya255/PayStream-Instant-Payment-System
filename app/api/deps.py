@@ -1,11 +1,12 @@
 from typing import Annotated
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import Account, Role, User
+from app.services import audit
 from app.services.auth import user_id_from_access_token
 from app.services.users import wallet_of
 
@@ -34,8 +35,18 @@ def current_wallet(db: Db, user: CurrentUser) -> Account:
 Wallet = Annotated[Account, Depends(current_wallet)]
 
 
-def admin_user(user: CurrentUser) -> User:
+def admin_user(request: Request, db: Db, user: CurrentUser) -> User:
     if user.role != Role.ADMIN:
+        db.rollback()
+        audit.record(
+            db,
+            "admin.access_denied",
+            "denied",
+            actor_user_id=user.id,
+            request=request,
+            details={"path": request.url.path, "method": request.method},
+        )
+        db.commit()
         raise HTTPException(403, "Only administrators can do this.")
     return user
 

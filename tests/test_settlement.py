@@ -1,15 +1,18 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 
 import pytest
 
 from app.config import settings
 from app.db import SessionLocal
 from app.main import app
-from app.models import Status, Transaction
-from app.services import settlement
-from app.services.settlement import BankStatus, get_bank, transition
+from app.models import Status, Transaction, utcnow
+from app.services import ledger, lifecycle, settlement
+from app.services.settlement import BankStatus, get_bank
 from tests.conftest import balance, send
+
+LATER = timedelta(hours=1)  # past every scheduled check
 
 
 class ScriptedBank:
@@ -101,7 +104,7 @@ def test_a_crash_during_the_refund_leaves_the_payment_for_the_next_check(
     def power_cut(*_args):
         raise RuntimeError("power cut")
 
-    monkeypatch.setattr(settlement, "_credit", power_cut)
+    monkeypatch.setattr(ledger, "release", power_cut)
     with SessionLocal() as db, pytest.raises(RuntimeError):
         settlement.reconcile(db, txn_id, ScriptedBank(answer=BankStatus.NOT_FOUND))
     monkeypatch.undo()
@@ -109,7 +112,7 @@ def test_a_crash_during_the_refund_leaves_the_payment_for_the_next_check(
     # Nothing half-done was saved: the payment is still held and still checked.
     with SessionLocal() as db:
         assert db.get(Transaction, txn_id).status == Status.UNKNOWN
-        assert settlement.stuck_transaction_ids(db) == [txn_id]
+        assert settlement.due_for_check(db, utcnow() + LATER) == [txn_id]
         done = settlement.reconcile(db, txn_id, ScriptedBank(answer=BankStatus.NOT_FOUND))
         assert done.status == Status.REVERSED
     assert balance(alice) == 10_000
@@ -122,7 +125,8 @@ def test_reconcile_leaves_it_held_while_the_bank_is_unreachable(client, accounts
 
     with SessionLocal() as db:
         assert settlement.reconcile(db, txn_id, ScriptedBank(answer=None)).status == "UNKNOWN"
-        assert settlement.stuck_transaction_ids(db) == [txn_id]
+        assert settlement.due_for_check(db) == []  # the next check waits for its backoff
+        assert settlement.due_for_check(db, utcnow() + LATER) == [txn_id]
     assert balance(alice) == 6_000
 
 
@@ -178,5 +182,6 @@ def test_attempt_is_saved_before_bank_call(client, accounts):
     ],
 )
 def test_illegal_transitions_rejected(start, new):
-    with pytest.raises(ValueError):
-        transition(Transaction(status=start), new)
+    assert not lifecycle.can_transition(start, new)
+    with pytest.raises(lifecycle.IllegalTransition):
+        lifecycle.transition(None, Transaction(status=start), new)
