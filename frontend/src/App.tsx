@@ -18,6 +18,7 @@ const TransactionDetail = lazy(() => import("./pages/TransactionDetail"));
 const Beneficiaries = lazy(() => import("./pages/Beneficiaries"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Admin = lazy(() => import("./pages/Admin"));
+const Notifications = lazy(() => import("./pages/Notifications"));
 
 function PageFallback() {
   return (
@@ -59,6 +60,7 @@ export function App() {
           ["/transactions", <Transactions />],
           ["/transactions/:id", <TransactionDetail />],
           ["/beneficiaries", <Beneficiaries />],
+          ["/notifications", <Notifications />],
           ["/settings", <Settings />],
           ["/admin", <Admin />],
         ].map(([path, page]) => (

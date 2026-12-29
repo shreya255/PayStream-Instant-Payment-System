@@ -188,7 +188,8 @@ export default function Transactions() {
               <option value="COMPLETED">Completed</option>
               <option value="UNKNOWN">Awaiting bank</option>
               <option value="PENDING">Processing</option>
-              <option value="FAILED">Failed or refunded</option>
+              <option value="FAILED">Failed or returned</option>
+              <option value="REFUNDED">Refunded</option>
             </Select>
           </div>
           <div className="grid gap-1">

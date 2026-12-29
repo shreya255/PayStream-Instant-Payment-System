@@ -12,7 +12,7 @@ export default defineConfig({
     port: 5173,
     // The API and the demo shop live on the FastAPI server.
     proxy: Object.fromEntries(
-      ["/api", "/docs", "/openapi.json", "/checkout.html"].map((p) => [p, { target: api }]),
+      ["/api", "/docs", "/openapi.json", "/checkout.html", "/health"].map((p) => [p, { target: api, ws: p === "/api" }]),
     ),
   },
   build: { outDir: "dist", sourcemap: false },

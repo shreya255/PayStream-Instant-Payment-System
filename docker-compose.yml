@@ -1,10 +1,44 @@
+# PayStream for local development: simulated money only.
+#
+#   docker compose up --build                      Oracle, Redis, the API (with the web app),
+#                                                  and Celery workers for background jobs
+#   EVENT_BUS=kafka docker compose --profile kafka up --build
+#                                                  adds a Kafka broker and the event consumers
+#   docker compose --profile mail up               adds Mailpit for notification emails
+#                                                  (also set SMTP_HOST=mailpit)
+#   docker compose --profile dev up web-dev        the web app with hot reload, on :5173
+#
+# Values come from your shell or a .env file next to this one; see .env.example.
+
+x-app-env: &app-env
+  DATABASE_URL: oracle+oracledb://paystream:${ORACLE_APP_PASSWORD:-paystream}@oracle:1521/?service_name=FREEPDB1
+  # Development mode seeds labelled demo users and payments. Set APP_ENV=production
+  # (with JWT_SECRET and COOKIE_SECURE=true) for anything that isn't a local demo.
+  APP_ENV: ${APP_ENV:-development}
+  JWT_SECRET: ${JWT_SECRET:-}
+  DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+  # Redis holds rate limits, sessions, caches and job locks, and carries live
+  # notifications between processes. Never balances: those live only in the database.
+  REDIS_URL: redis://redis:6379/0
+  # The Celery services below run the background jobs, not the API process.
+  RUN_JOBS_IN_PROCESS: "false"
+  EVENT_BUS: ${EVENT_BUS:-memory}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  SMTP_HOST: ${SMTP_HOST:-}
+  LOG_FORMAT: json
+
+x-app: &app
+  build: .
+  environment: *app-env
+  restart: unless-stopped
+
 services:
   oracle:
     image: gvenzl/oracle-free:23-slim-faststart
     environment:
-      ORACLE_PASSWORD: oracle
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:-oracle}
       APP_USER: paystream
-      APP_USER_PASSWORD: paystream
+      APP_USER_PASSWORD: ${ORACLE_APP_PASSWORD:-paystream}
     ports:
       - "1521:1521"
     healthcheck:
@@ -14,16 +48,104 @@ services:
       retries: 30
       start_period: 30s
 
+  redis:
+    image: redis:7-alpine
+    # Nothing in Redis needs to survive a restart, so no snapshots.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api:
-    build: .
-    environment:
-      DATABASE_URL: oracle+oracledb://paystream:paystream@oracle:1521/?service_name=FREEPDB1
-      # Development mode seeds labelled demo users and payments. Set APP_ENV=production
-      # (with JWT_SECRET and COOKIE_SECURE=true) for anything that isn't a local demo.
-      APP_ENV: ${APP_ENV:-development}
-      JWT_SECRET: ${JWT_SECRET:-}
+    <<: *app
+    # Request lines are logged by PayStream itself, without query strings; uvicorn's own
+    # access log would record the one-time WebSocket tickets.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
     depends_on:
       oracle:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Runs the jobs: outbox publishing, reconciliation, dead-letter retries, notification
+  # email, maintenance. Each job takes a Redis lock, so more workers are safe.
+  worker:
+    <<: *app
+    command: ["celery", "-A", "app.worker", "worker", "--loglevel=INFO", "--concurrency=2"]
+    depends_on:
+      api:
+        condition: service_healthy # the API applies database migrations on startup
+
+  # Schedules the jobs. Run exactly one.
+  beat:
+    <<: *app
+    command: ["celery", "-A", "app.worker", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  kafka:
+    profiles: ["kafka"]
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+      start_period: 20s
+
+  # Reads payment events from Kafka. Offsets are committed after processing, so a crash
+  # means redelivery, which each consumer's idempotency check absorbs.
+  kafka-consumer:
+    <<: *app
+    profiles: ["kafka"]
+    command: ["python", "-m", "app.events.kafka_worker"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  mailpit:
+    profiles: ["mail"]
+    image: axllent/mailpit:v1.27
+    ports:
+      - "8025:8025" # inbox in the browser
+
+  web-dev:
+    profiles: ["dev"]
+    image: node:22-slim
+    working_dir: /web
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0"]
+    environment:
+      PAYSTREAM_API: http://api:8000
+    volumes:
+      - ./frontend:/web
+      - /web/node_modules # keeps the container's packages apart from the host's
+    ports:
+      - "5173:5173"
+    depends_on:
+      api:
         condition: service_healthy

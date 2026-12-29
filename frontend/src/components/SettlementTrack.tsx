@@ -31,10 +31,17 @@ function stops(txn: Txn): Stop[] {
     case "COMPLETED":
       return [reserved, { label: "Bank", note: `Confirmed, ${attempts}`, tone: "done", icon: Landmark }, { label: "Delivered", note: `To ${txn.recipient.name}`, tone: "done", icon: Check }];
     case "UNKNOWN":
-      return [reserved, { label: "Bank", note: `No answer after ${attempts}`, tone: "wait", icon: Clock3 }, { label: "Held", note: "Until the bank confirms", tone: "idle", icon: Check }];
+      return [reserved, { label: "Bank", note: `Not confirmed yet, ${attempts}`, tone: "wait", icon: Clock3 }, { label: "Held", note: "Until the bank confirms", tone: "idle", icon: Check }];
     case "REVERSED":
     case "FAILED":
       return [reserved, { label: "Bank", note: "Never received it", tone: "back", icon: Landmark }, { label: "Returned", note: "Back to the sender", tone: txn.status === "REVERSED" ? "back" : "idle", icon: Undo2 }];
+    case "CANCELLED":
+      return [reserved, { label: "Bank", note: "Never sent", tone: "back", icon: Landmark }, { label: "Returned", note: "Back to the sender", tone: "back", icon: Undo2 }];
+    case "REFUND_PENDING":
+    case "REFUNDED": {
+      const done = txn.status === "REFUNDED";
+      return [reserved, { label: "Delivered", note: `To ${txn.recipient.name}`, tone: "done", icon: Check }, { label: done ? "Refunded" : "Refunding", note: done ? "Back to the sender" : "On its way back", tone: done ? "back" : "active", icon: Undo2 }];
+    }
     default:
       return [reserved, { label: "Bank", note: "Sending now", tone: "active", icon: Landmark }, { label: "Delivered", note: "Waiting", tone: "idle", icon: Check }];
   }

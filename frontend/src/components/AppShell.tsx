@@ -1,6 +1,7 @@
 import { motion } from "framer-motion";
 import {
   ArrowLeftRight,
+  Bell,
   BookOpen,
   ChevronsLeft,
   ChevronsRight,
@@ -22,6 +23,8 @@ import { useAuth } from "@/lib/auth";
 import { initials } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
 import { api } from "@/lib/api";
+import { useLiveNotifications } from "@/lib/live";
+import { useUnreadCount } from "@/lib/queries";
 import type { Me, Theme } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { Logo, WaveMark } from "./Logo";
@@ -46,13 +49,26 @@ const NAV = [
   { to: "/scan", label: "Scan and pay", icon: ScanLine },
   { to: "/transactions", label: "Transactions", icon: ArrowLeftRight },
   { to: "/beneficiaries", label: "Beneficiaries", icon: Users },
+  { to: "/notifications", label: "Notifications", icon: Bell },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
-const ADMIN = { to: "/admin", label: "Admin review", icon: ShieldCheck };
+const ADMIN = { to: "/admin", label: "Operations", icon: ShieldCheck };
+
+function UnreadBadge({ count, collapsed }: { count: number; collapsed?: boolean }) {
+  if (count <= 0) return null;
+  const label = `${count} unread`;
+  if (collapsed) return <span className="absolute top-2 right-3 size-2 rounded-full bg-flow" aria-label={label} />;
+  return (
+    <span className="ml-auto rounded-full bg-flow px-1.5 text-[12px] leading-5 font-semibold text-flow-ink tabular" aria-label={label}>
+      {count > 99 ? "99+" : count}
+    </span>
+  );
+}
 
 function NavItems({ collapsed, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
   const { user } = useAuth();
   const items = user?.role === "admin" ? [...NAV, ADMIN] : NAV;
+  const unread = useUnreadCount().data ?? 0;
   return (
     <nav aria-label="Main" className="grid gap-0.5">
       {items.map(({ to, label, icon: Icon }) => (
@@ -63,7 +79,7 @@ function NavItems({ collapsed, onNavigate }: { collapsed?: boolean; onNavigate?:
             aria-label={collapsed ? label : undefined}
             className={({ isActive }) =>
               cn(
-                "flex h-10 items-center gap-3 rounded-[10px] px-3 text-[15px] text-muted transition-colors hover:bg-surface-2 hover:text-ink",
+                "relative flex h-10 items-center gap-3 rounded-[10px] px-3 text-[15px] text-muted transition-colors hover:bg-surface-2 hover:text-ink",
                 isActive && "bg-flow-soft font-medium text-ink hover:bg-flow-soft",
                 collapsed && "justify-center px-0",
               )
@@ -73,6 +89,7 @@ function NavItems({ collapsed, onNavigate }: { collapsed?: boolean; onNavigate?:
               <>
                 <Icon className={cn("size-[18px] shrink-0", isActive && "text-flow")} aria-hidden />
                 {!collapsed && label}
+                {to === "/notifications" && <UnreadBadge count={unread} collapsed={collapsed} />}
               </>
             )}
           </NavLink>
@@ -139,6 +156,8 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("ps-sidebar") === "collapsed");
   const [menuOpen, setMenuOpen] = useState(false);
   const { pathname } = useLocation();
+  const unread = useUnreadCount().data ?? 0;
+  useLiveNotifications(true);
 
   useEffect(() => {
     localStorage.setItem("ps-sidebar", collapsed ? "collapsed" : "open");
@@ -204,11 +223,19 @@ export function AppShell() {
         <Link to="/dashboard" aria-label="PayStream AI dashboard">
           <WaveMark />
         </Link>
-        <Button asChild variant="quiet" size="icon" aria-label="Scan and pay">
-          <Link to="/scan">
-            <ScanLine />
-          </Link>
-        </Button>
+        <div className="flex">
+          <Button asChild variant="quiet" size="icon" aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}>
+            <Link to="/notifications" className="relative">
+              <Bell />
+              {unread > 0 && <span className="absolute top-2 right-2 size-2 rounded-full bg-flow" aria-hidden />}
+            </Link>
+          </Button>
+          <Button asChild variant="quiet" size="icon" aria-label="Scan and pay">
+            <Link to="/scan">
+              <ScanLine />
+            </Link>
+          </Button>
+        </div>
       </header>
 
       <main

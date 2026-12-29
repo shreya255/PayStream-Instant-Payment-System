@@ -3,11 +3,11 @@ import { ArrowLeft, BookmarkPlus, Download, KeyRound, ScanLine, Search, Store } 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { PinDialog } from "@/components/PinDialog";
 import { SettlementTrack } from "@/components/SettlementTrack";
 import { PageHeader } from "@/components/States";
-import { statusExplainer } from "@/components/Status";
+import { HELD_STATUSES, statusExplainer } from "@/components/Status";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Textarea } from "@/components/ui/field";
 import { Panel, Skeleton } from "@/components/ui/misc";
 import { ApiError, api, download } from "@/lib/api";
@@ -153,65 +153,6 @@ function PayeeList({ title, items, onPick, busy }: { title: string; items: { han
   );
 }
 
-function PinDialog({
-  open,
-  onOpenChange,
-  pending,
-  error,
-  amount,
-  name,
-  onSubmit,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  pending: boolean;
-  error: string | null;
-  amount: number;
-  name: string;
-  onSubmit: (pin: string) => void;
-}) {
-  const [pin, setPin] = useState("");
-  useEffect(() => {
-    if (!open) setPin("");
-  }, [open]);
-  useEffect(() => {
-    if (error) setPin("");
-  }, [error]);
-  const valid = /^\d{4,6}$/.test(pin);
-  return (
-    <Dialog open={open} onOpenChange={(o) => !pending && onOpenChange(o)}>
-      <DialogContent title="Enter your PIN" description={`To send ${formatCents(amount)} to ${name}.`}>
-        <form
-          className="grid gap-4"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (valid && !pending) onSubmit(pin);
-          }}
-        >
-          <Field label="Transaction PIN" error={error ?? undefined}>
-            {(a) => (
-              <Input
-                {...a}
-                autoFocus
-                type="password"
-                inputMode="numeric"
-                autoComplete="off"
-                maxLength={6}
-                className="h-14 text-center text-2xl tracking-[0.5em]"
-                value={pin}
-                onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-              />
-            )}
-          </Field>
-          <Button type="submit" size="lg" loading={pending} disabled={!valid}>
-            Send {formatCents(amount)}
-          </Button>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
   const live = useTransaction(initial.id);
   const txn = live.data ?? initial;
@@ -229,19 +170,25 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
     onError: (err) => toast.error(err.message),
   });
 
-  const heading = {
-    COMPLETED: "Payment sent",
+  const heading: Record<Txn["status"], string> = {
+    INITIATED: "Sending payment",
+    VALIDATING: "Sending payment",
     PENDING: "Sending payment",
+    PROCESSING: "Sending payment",
+    COMPLETED: "Payment sent",
     UNKNOWN: "Waiting for the bank",
     REVERSED: "Payment didn't go through",
+    CANCELLED: "Payment cancelled",
     FAILED: "Payment failed",
-  }[txn.status];
+    REFUND_PENDING: "Payment sent",
+    REFUNDED: "Payment refunded",
+  };
   const explainer = statusExplainer(txn);
 
   return (
     <div className="grid gap-6">
       <div className="text-center">
-        <p className="text-muted">{heading}</p>
+        <p className="text-muted">{heading[txn.status]}</p>
         <p className="mt-1 text-5xl font-semibold tracking-[-0.03em]">{formatCents(txn.amount_cents)}</p>
         <p className="mt-2 text-muted">
           to {txn.recipient.name}
@@ -250,7 +197,7 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
       </div>
       <SettlementTrack txn={txn} animate />
       {explainer && (
-        <p className={cn("rounded-xl px-4 py-3 text-[15px]", txn.status === "UNKNOWN" ? "bg-wait-soft" : "bg-back-soft")} role="status">
+        <p className={cn("rounded-xl px-4 py-3 text-[15px]", HELD_STATUSES.has(txn.status) ? "bg-wait-soft" : "bg-back-soft")} role="status">
           {explainer}
         </p>
       )}
@@ -487,8 +434,8 @@ export default function SendMoney() {
               onOpenChange={setPinOpen}
               pending={pay.isPending}
               error={pinError}
-              amount={cents}
-              name={recipient.display_name}
+              description={`To send ${formatCents(cents)} to ${recipient.display_name}.`}
+              confirmLabel={`Send ${formatCents(cents)}`}
               onSubmit={confirm}
             />
           </div>

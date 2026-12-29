@@ -1,18 +1,22 @@
-import { ArrowLeft, Copy, Download, Repeat, SearchX, ShieldAlert } from "lucide-react";
+import { useMutation } from "@tanstack/react-query";
+import { ArrowLeft, Copy, Download, Repeat, RotateCcw, SearchX, ShieldAlert } from "lucide-react";
 import { useState } from "react";
 import { Link, useParams } from "react-router";
 import { toast } from "sonner";
+import { PinDialog } from "@/components/PinDialog";
 import { SettlementTrack } from "@/components/SettlementTrack";
 import { EmptyState, ErrorState } from "@/components/States";
-import { StatusBadge, statusExplainer } from "@/components/Status";
+import { HELD_STATUSES, StatusBadge, statusExplainer } from "@/components/Status";
+import { Timeline } from "@/components/Timeline";
 import { TxnAmount, txnTitle } from "@/components/TxnRow";
 import { Button } from "@/components/ui/button";
 import { Panel, Skeleton } from "@/components/ui/misc";
-import { ApiError, download } from "@/lib/api";
+import { ApiError, api, download } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
 import { sendSearch } from "@/lib/paylink";
-import { useTransaction } from "@/lib/queries";
-import type { Party } from "@/lib/types";
+import { formatCents } from "@/lib/money";
+import { useInvalidateMoney, useTimeline, useTransaction } from "@/lib/queries";
+import type { Party, Txn } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function Who({ party }: { party: Party }) {
@@ -26,8 +30,31 @@ function Who({ party }: { party: Party }) {
 
 export default function TransactionDetail() {
   const id = Number(useParams().id);
-  const query = useTransaction(Number.isInteger(id) && id > 0 ? id : -1);
+  const validId = Number.isInteger(id) && id > 0 ? id : -1;
+  const query = useTransaction(validId);
+  const timeline = useTimeline(validId, query.data?.status);
   const [downloading, setDownloading] = useState(false);
+  const [refundOpen, setRefundOpen] = useState(false);
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const invalidate = useInvalidateMoney();
+  const refund = useMutation({
+    mutationFn: (pin: string) => api<Txn>(`/api/v1/transactions/${validId}/refund`, { method: "POST", body: { pin } }),
+    onMutate: () => setRefundError(null),
+    onSuccess: (txn) => {
+      setRefundOpen(false);
+      toast.success(`Refunded ${formatCents(txn.amount_cents)} to ${txn.sender.name}`);
+      void invalidate();
+    },
+    onError: (err) => {
+      // A wrong PIN stays in the dialog; anything else (already refunded, balance too
+      // low) closes it and says why.
+      if (err instanceof ApiError && (err.status === 403 || err.status === 429)) setRefundError(err.message);
+      else {
+        setRefundOpen(false);
+        toast.error(err.message);
+      }
+    },
+  });
 
   const back = (
     <Button asChild variant="quiet" size="sm" className="-ml-2 mb-4">
@@ -98,8 +125,9 @@ export default function TransactionDetail() {
         <SettlementTrack txn={txn} className="mt-8" />
 
         {explainer && (
-          <p className={cn("mt-6 rounded-xl px-4 py-3 text-[15px]", txn.status === "UNKNOWN" || txn.status === "PENDING" ? "bg-wait-soft" : "bg-back-soft")} role="status">
+          <p className={cn("mt-6 rounded-xl px-4 py-3 text-[15px]", HELD_STATUSES.has(txn.status) ? "bg-wait-soft" : "bg-back-soft")} role="status">
             {explainer}
+            {txn.failure_reason && <span className="mt-1 block text-sm text-muted">Reason: {txn.failure_reason}</span>}
           </p>
         )}
 
@@ -140,6 +168,11 @@ export default function TransactionDetail() {
           <Button variant="secondary" onClick={copyReference}>
             <Copy /> Copy reference
           </Button>
+          {txn.can_refund && (
+            <Button variant="secondary" onClick={() => setRefundOpen(true)}>
+              <RotateCcw /> Refund
+            </Button>
+          )}
           {canRepeat && (
             <Button asChild variant="secondary">
               <Link to={`/send${sendSearch({ to: txn.recipient.handle!, amountCents: txn.amount_cents, note: txn.description ?? undefined })}`}>
@@ -148,7 +181,29 @@ export default function TransactionDetail() {
             </Button>
           )}
         </div>
+
+        <section className="mt-8 border-t border-line pt-6" aria-labelledby="history-heading">
+          <h2 id="history-heading" className="mb-4 font-semibold">
+            Status history
+          </h2>
+          {timeline.isPending ? (
+            <Skeleton className="h-32" />
+          ) : timeline.isError ? (
+            <p className="text-sm text-muted">Couldn't load the history. {timeline.error.message}</p>
+          ) : (
+            <Timeline entries={timeline.data} />
+          )}
+        </section>
       </Panel>
+      <PinDialog
+        open={refundOpen}
+        onOpenChange={setRefundOpen}
+        pending={refund.isPending}
+        error={refundError}
+        description={`To give ${formatCents(txn.amount_cents)} back to ${txn.sender.name}. This can't be undone.`}
+        confirmLabel={`Refund ${formatCents(txn.amount_cents)}`}
+        onSubmit={(pin) => refund.mutate(pin)}
+      />
     </div>
   );
 }

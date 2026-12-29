@@ -4,7 +4,7 @@ import { formatWhen } from "@/lib/format";
 import { formatCents } from "@/lib/money";
 import type { Txn } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { StatusBadge } from "./Status";
+import { StatusBadge, UNSUCCESSFUL_STATUSES } from "./Status";
 
 export function TxnIcon({ txn }: { txn: Txn }) {
   const Icon = txn.kind === "TOP_UP" ? Sparkles : txn.direction === "in" ? ArrowDownLeft : ArrowUpRight;
@@ -22,7 +22,7 @@ export function TxnIcon({ txn }: { txn: Txn }) {
 }
 
 export function TxnAmount({ txn, className }: { txn: Txn; className?: string }) {
-  const muted = txn.status === "REVERSED" || txn.status === "FAILED";
+  const muted = UNSUCCESSFUL_STATUSES.has(txn.status) || txn.status === "REFUNDED";
   return (
     <span
       className={cn(

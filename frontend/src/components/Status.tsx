@@ -1,14 +1,27 @@
-import { CheckCircle2, CircleDashed, Clock3, Undo2, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, CircleDashed, Clock3, RotateCcw, Undo2, XCircle } from "lucide-react";
 import type { Txn, TxnStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
+const processing = { label: "Processing", icon: CircleDashed, tone: "bg-wait-soft text-wait" };
+
 const STATUS: Record<TxnStatus, { label: string; icon: typeof Clock3; tone: string }> = {
   COMPLETED: { label: "Completed", icon: CheckCircle2, tone: "bg-ok-soft text-ok" },
-  PENDING: { label: "Processing", icon: CircleDashed, tone: "bg-wait-soft text-wait" },
+  INITIATED: processing,
+  VALIDATING: processing,
+  PENDING: processing,
+  PROCESSING: processing,
   UNKNOWN: { label: "Awaiting bank", icon: Clock3, tone: "bg-wait-soft text-wait" },
   FAILED: { label: "Failed", icon: XCircle, tone: "bg-risk-soft text-risk" },
-  REVERSED: { label: "Refunded", icon: Undo2, tone: "bg-back-soft text-back" },
+  REVERSED: { label: "Returned", icon: Undo2, tone: "bg-back-soft text-back" },
+  CANCELLED: { label: "Cancelled", icon: Ban, tone: "bg-back-soft text-back" },
+  REFUND_PENDING: { label: "Refunding", icon: RotateCcw, tone: "bg-wait-soft text-wait" },
+  REFUNDED: { label: "Refunded", icon: RotateCcw, tone: "bg-back-soft text-back" },
 };
+
+/** Statuses where the payer's money is held, waiting on an outcome. */
+export const HELD_STATUSES: ReadonlySet<TxnStatus> = new Set(["INITIATED", "VALIDATING", "PENDING", "PROCESSING", "UNKNOWN", "REFUND_PENDING"]);
+/** Statuses that ended without the money arriving. */
+export const UNSUCCESSFUL_STATUSES: ReadonlySet<TxnStatus> = new Set(["FAILED", "REVERSED", "CANCELLED"]);
 
 export const statusLabel = (s: TxnStatus) => STATUS[s].label;
 
@@ -28,16 +41,29 @@ export function statusExplainer(txn: Txn): string | null {
   switch (txn.status) {
     case "UNKNOWN":
       return out
-        ? "The bank didn't answer in time. The money is held, not lost: PayStream keeps asking the bank and finishes or refunds the payment once it knows."
+        ? "The bank didn't confirm this payment yet. The money is held, not lost: PayStream keeps asking the bank and finishes or returns the payment once it knows."
         : "The bank hasn't confirmed this payment yet. It arrives once the bank does.";
+    case "INITIATED":
+    case "VALIDATING":
     case "PENDING":
-      return "PayStream is sending this payment to the bank.";
+    case "PROCESSING":
+      return out ? "PayStream is sending this payment to the bank." : "This payment is on its way.";
     case "REVERSED":
       return out
         ? "The bank confirmed it never received this payment, so the money went back to your balance."
         : "This payment didn't go through, and the sender got their money back.";
+    case "CANCELLED":
+      return out
+        ? "This payment never reached the bank, so it was cancelled and the money went back to your balance."
+        : "The sender's payment was cancelled before it reached the bank.";
     case "FAILED":
-      return "This payment failed.";
+      return "This payment failed. The money is being returned to the sender.";
+    case "REFUND_PENDING":
+      return "A refund is on its way back to the sender.";
+    case "REFUNDED":
+      return out
+        ? `${txn.recipient.name} refunded this payment. The money is back in your balance.`
+        : "You refunded this payment. The money went back to the sender.";
     default:
       return null;
   }

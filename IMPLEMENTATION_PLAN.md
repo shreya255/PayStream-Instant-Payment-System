@@ -1,12 +1,175 @@
 # PayStream AI: implementation plan
 
-The upgrade runs over four days. This file records what each day delivered, what changed, how it was
-tested and what is left, so work can resume in a new session.
+This file records what has been built, what changed, how it was tested and what is left, so work can
+resume in a new session.
 
-**Current state:** Day 1 is complete and verified locally (details below). Nothing is committed yet: all
-Day 1 work is uncommitted on the branch `day1-auth-wallet-ui`. Day 2 has not started.
+**Current state:** sign-in and the wallet app, and the ledger with reliable payment processing, are
+complete, verified and on `main`. Fraud models and the AI assistant have not started.
 
-## Day 1: what was delivered
+## Ledger and reliable payment processing
+
+The goal was a fault-tolerant payment engine. In priority order: ledger correctness, the state
+machine and reconciliation first, then the outbox, Kafka, Redis, workers and live notifications.
+Everything below runs and is tested; nothing is a stub.
+
+### Completed modules
+
+| Module | Delivered |
+|--------|-----------|
+| Double-entry ledger (`app/services/ledger.py`) | AVAILABLE and RESERVED ledger accounts per wallet, CASH and SETTLEMENT system accounts; balanced journals (`RESERVE`, `SETTLE`, `RELEASE`, `REFUND_HOLD`, `REFUND`, `OPENING`) posted in the caller's transaction together with the ledger and wallet balances; unique journal references (`PS-00000042:SETTLE`) so a step can't post twice; compensating journals that point at the one they undo; immutable entries (ORM guard plus database triggers); `CHECK` constraints against negative balances; `verify()` that recomputes everything |
+| State machine (`app/services/lifecycle.py`) | 11 states, an explicit transition table enforced by one function, a `transaction_events` history row for every change (reason, actor, request ID), the outbox topic for each state |
+| Settlement and reconciliation (`settlement.py`, `bank.py`) | `PENDING`, `PROCESSING`, then the bank call; a timeout asks the bank before anything is released; `UNKNOWN` holds the money; a reconciliation pass with exponential backoff (30 s doubling to 1 h), a retry limit after which the payment needs review, a row lock and unique journals against double settlement, recovery of payments stuck in `PENDING` (cancelled) or `PROCESSING` (asked about); every check recorded in `reconciliation_attempts`; manual resolution by admins with evidence, where the bank's answer still wins |
+| Simulated bank | Deterministic scenarios by amount: `.61` never received, `.62` reply lost, `.63` settles later, `.64` outage; records persisted in `sim_bank_payments` |
+| Refunds (`refunds.py`) | The recipient of a completed payment refunds it with their PIN: `REFUND_PENDING` with a hold on their wallet, then `REFUNDED` with a compensating journal; refused if already refunded or the money is gone |
+| Concurrency | The sender's wallet row locked for every payment; ledger and wallet balances updated in ascending id order, so concurrent journals queue instead of deadlocking; deadlocks and lock timeouts retried (`db.with_retries`); idempotency keys unchanged; tests with simultaneous payments and reconcilers |
+| Transactional outbox and events (`app/events/`) | Seven topics with validated schemas (event ID, version, correlation ID); outbox rows written in the same commit as the change; a publisher with backoff and a parking limit; an in-process bus and a Kafka producer (idempotent, `acks=all`, keyed by payment); idempotent consumers (`processed_events`), retries, dead letters in a table and on `.dlq` topics; a Kafka consumer process |
+| Redis (`app/infra/store.py`) | Rate limits, revoked sessions, single-use tickets, a summary cache invalidated on every money movement, job locks and status, pub/sub for live notifications; falls back to memory and reports it when Redis is down; never holds balances |
+| Background jobs (`jobs.py`, `worker.py`) | Outbox publishing, reconciliation, dead-letter retries, notification email, maintenance; each idempotent and locked; run on threads in the API, or by Celery worker and beat in Docker, with retries and backoff |
+| Live notifications (`notifications.py`, `realtime.py`, web app) | Notifications for payments sent, received, waiting on the bank, returned, refunded and flagged; history, unread count, read and unread; a WebSocket opened with a single-use ticket; toasts and automatic refreshes in the web app |
+| Security | Per-action rate limits with `Retry-After`; logout and password changes end access tokens immediately; strict refresh-token reuse detection; an audit log of sign-in, profile, payment and admin activity without secrets; request IDs in responses, logs, audit entries, journals and events; settings checked on startup outside development |
+| API | One error shape (`detail` plus `error.code`, `message`, `request_id`); `/health/live` and `/health/ready`; timeline, refund, notification and admin endpoints in Swagger |
+| Web app | All 11 statuses; status history and refund on the payment page; notifications page and unread badge; live updates; the admin page became Operations, with reconciliation (counts, held payments, journals, checks, manual resolution), fraud flags, ledger verification, system and event status with dead-letter retry, and the audit log |
+| Docker | Redis, Celery worker and beat in the default stack; `kafka` profile (KRaft broker and consumers), `mail` profile (Mailpit), `dev` profile (Vite with hot reload); non-root image; `.env.example` |
+
+### Architecture changes
+
+- **Still one deployable**, now with optional extra processes from the same image: Celery worker and
+  beat, and a Kafka consumer. No new services with their own data; the database stays the only source of
+  truth for money.
+- **Money never waits for infrastructure.** Payments, the ledger and reconciliation read and write only
+  the database. Kafka and Redis are best-effort around them: events wait in the outbox when the bus is
+  down, and Redis features fall back to memory.
+- **At-least-once, not exactly-once.** Every consumer is idempotent through `processed_events`, written in
+  the same commit as its work, so database effects happen once. Side effects outside the database (an
+  email) can repeat. Nothing here claims exactly-once processing.
+- **Wallet balances are kept with the ledger.** `accounts.balance_cents` (available) and
+  `accounts.reserved_cents` are updated in the same transaction as the ledger entries, so the 0.1 API and
+  existing queries keep working, and `verify()` proves they agree with the entries.
+- **The bank is never called inside a database transaction.** SQLite locks the whole database, and a slow
+  bank call would block every payment; the code reads, calls the bank, then re-locks and re-checks before
+  applying the answer.
+- **Refresh grace period dropped.** An early draft let a just-rotated refresh token be reused for a few
+  seconds, for tabs refreshing together. That weakens stolen-token detection, so it was removed in favour
+  of a browser lock that makes tabs take turns.
+
+### Database migration `0003_ledger_and_reliability`
+
+Additive, and it carries existing data forward (tested on a database from before the ledger, with payments in every state).
+
+| Change | Detail |
+|--------|--------|
+| `accounts.reserved_cents` (new) | Held money, `CHECK (reserved_cents >= 0)`; backfilled from held payments |
+| `transactions` (new columns) | `reference` (unique, backfilled `PS-%08d`), `failure_reason`, `updated_at`, `correlation_id`, `reconcile_attempts`, `next_reconcile_at`, `needs_review`; index on status and next check. Existing `PENDING` rows that had reached the bank become `PROCESSING`. |
+| `refresh_tokens.rotated_at` (new) | When the token was exchanged |
+| `transaction_events` (new) | Status history; one backfilled row per existing payment |
+| `ledger_accounts`, `journals`, `ledger_entries` (new) | The ledger; opening journals created from every existing wallet balance, so the ledger balances from the first moment. Entries and journals are append-only (triggers on SQLite and Oracle). |
+| `reconciliation_attempts` (new) | Every check with the bank |
+| `sim_bank_payments` (new) | The simulated bank's own records |
+| `outbox_events`, `processed_events`, `dead_letters` (new) | Events, consumer idempotency, failed deliveries |
+| `notifications` (new) | In-app notifications, unique per event, person and kind |
+| `audit_logs` (new) | The audit trail |
+
+### Kafka topics
+
+`payment.initiated`, `payment.completed`, `payment.failed`, `payment.reversed`, `fraud.detected`,
+`notification.requested`, `reconciliation.requested`, each with a `.dlq` companion. Messages are keyed by
+payment, so one payment's events stay in order. Consumers: `notifier` (payment, fraud and reconciliation
+events to notifications), `delivery` (email copies), `reconciliation-scheduler` (brings an `UNKNOWN`
+payment's next check forward).
+
+### Redis usage
+
+Rate limits, revoked sessions and tokens, WebSocket tickets, the dashboard summary cache, job locks and
+last-run status, and pub/sub for live notifications. All keys have TTLs. Redis never holds a balance.
+
+### Test results
+
+Measured on 2026-12-29 on Windows 11, Python 3.13, Node.js 22.14, SQLite.
+
+| Check | Result |
+|-------|--------|
+| Backend tests (`pytest`) | 113 passed in 55.5 s (54 before the ledger work) |
+| Lint (`ruff check`, `ruff format --check`) | Clean |
+| Web app type check (`tsc -b`) | Clean |
+| Web app unit tests (`vitest`) | 36 passed (28 before, plus payment statuses and live notifications) |
+| Web app build (`vite build`) | Succeeds. The main script is 204 KB gzipped. |
+| Kafka | Tested against librdkafka's built-in mock cluster, not a real broker |
+| Redis | Tested with `fakeredis`, and the fallback with a Redis that doesn't answer; not a real server |
+| Oracle, Docker image, Compose stack | Not run: Docker isn't installed on this machine |
+
+New backend tests by area:
+
+- **Ledger** (`test_ledger.py`): new wallets open balanced; a completed payment posts reserve then
+  settle; a failed one is reversed with compensating entries; a journal posts once; unbalanced journals
+  and negative balances are refused; ledger rows can't be changed or deleted; `verify()` catches a wallet
+  edited behind the ledger's back; every API flow leaves the ledger balanced.
+- **State machine and reconciliation** (`test_reconciliation.py`): the full transition table, rejected
+  requests leave nothing, timelines, each bank scenario (`.61` to `.64`) with a controlled clock,
+  backoff then needs review, concurrent reconcilers settling once, stuck payments, manual resolution
+  (the bank wins; refused when not held; audited), ledger verification over the API, refunds (once
+  only, PIN, not the payer, not after the money is spent), deadlock retry, grouped history filters.
+- **Events** (`test_events.py`): outbox rows and correlation IDs, duplicate delivery processed once,
+  retries then dead letter then admin retry, schema validation, Kafka unavailable (payments complete,
+  events back off, then publish), parking after the attempt limit, a Kafka round trip with a duplicate.
+- **Redis and jobs** (`test_store_and_jobs.py`): sign-in and payment rate limits, Redis failing over to
+  memory with readiness reporting it, single-use tickets, locks, logout ending the access token, cache
+  invalidation, payments ignoring cached balances, the reconcile job, job locks, maintenance, Celery
+  retries, the in-process scheduler, health during a Kafka outage.
+- **Notifications and security** (`test_notifications.py`, `test_security.py`): each outcome notifies the
+  right people, history and read state, switched-off notifications not created, a fresh ticket for each
+  socket, a live push only to the recipient; admin routes refused and audited, no secrets in audit
+  entries or logs, sign-outs attributed to the person, request IDs, the error shape, notification
+  routes need a session.
+- **Migrations** (`test_migrations.py`): a database from before the ledger, with payments in every state upgrades with
+  balanced ledger, correct holds and working triggers.
+
+**Checked by hand in the browser**, on this machine's existing database (21 payments, created before
+the ledger), which was backed up first:
+
+- On start, the database upgraded to migration 0003 and the ledger balanced (10 opening journals).
+- A $5.63 payment (the delayed-bank scenario) was held as "Waiting for the bank". The reconciler's first
+  check found the bank still settling and the second completed it; the open page updated itself.
+- Payments to Alice arrived live: the unread count rose without a reload and a "Money received" toast
+  appeared.
+- A refund with a wrong PIN was refused with the tries left and the dialog stayed open; the right PIN
+  refunded it, and the status history shows both refund steps.
+- Notifications: marking one read and marking all read both updated the badge.
+- A $3.64 payment (the bank-outage scenario): the admin's "Check with bank" kept it held, and
+  "Resolve" as not paid, with an evidence note, returned the money to Alice.
+- Afterwards the ledger still balanced across 20 journals, all five jobs had run without failures, there
+  were no failed deliveries, and the audit log listed every action with its request ID.
+- Operations, Notifications and payment details at phone width and in dark mode.
+- The browser console showed no errors other than the expected 403 from the wrong PIN.
+
+This check found three problems, now fixed: sign-outs were audited as "Anonymous" (now the person,
+with a test); the Operations page was wider than a phone screen (a wide table stretched it, and large
+totals overflowed their tiles); and the payment track said "No answer" even when the bank had replied
+that it was still settling (now "Not confirmed yet").
+
+### Known limitations
+
+- **Oracle, Docker, real Redis and real Kafka are untested here.** The migration has Oracle triggers and
+  CI has an Oracle job, but neither ran on this machine.
+- **The Kafka mock can't create topics**, so the test relies on auto-creation; the broker in Docker Compose
+  creates topics on first use too.
+- **Email copies of notifications** are only sent when `SMTP_HOST` is set, and an email can repeat if a
+  consumer is retried after sending (at-least-once).
+- **WebSocket tickets appear in the URL.** They are single-use and last 30 seconds, and uvicorn's access
+  log is off in Docker and in the README's commands, but a proxy in front could still log them.
+- **Demo data's ledger journals carry the seed time**, not the backdated payment dates.
+- **Status history (`transaction_events`) is append-only in the ORM only**; ledger tables also have
+  database triggers.
+- **One main script of 204 KB gzipped**; Vite warns about chunk size. Pages are already split.
+- **An admin who opens someone else's payment by its link sees it from the recipient's side** ("Payment
+  received"). This is older behaviour; Operations' Details view shows such payments correctly.
+- **No partial refunds, scheduled or recurring payments, or payment requests yet**; they are planned next.
+
+### Remaining tasks
+
+- Run the Oracle test job, build the Docker image and bring up the Compose stack (with and without the
+  `kafka` profile) on a machine with Docker.
+
+## Sign-in, wallet app and safe bank timeouts
 
 Every item below works against the real API. No page, button or number is a placeholder.
 
@@ -70,9 +233,9 @@ Every item below works against the real API. No page, button or number is a plac
   settlement track that shows where a payment's money is. Chart colours were checked for contrast and
   colour-blind separation in both themes.
 
-## Files
+### Files
 
-### Backend: modified
+#### Backend: modified
 
 | File | Change |
 |------|--------|
@@ -91,7 +254,7 @@ Every item below works against the real API. No page, button or number is a plac
 | `.gitlab-ci.yml` | A web job: type check, unit tests, build |
 | `README.md` | Rewritten for the new features, setup and API |
 
-### Backend: new
+#### Backend: new
 
 | File | Purpose |
 |------|---------|
@@ -102,9 +265,9 @@ Every item below works against the real API. No page, button or number is a plac
 | `app/services/history.py` | Transaction views, dashboard summary, filters, CSV, PDF receipts |
 | `app/migrations.py` | Runs Alembic on startup and adopts 0.1 databases |
 | `alembic.ini`, `alembic/env.py`, `alembic/script.py.mako` | Alembic setup |
-| `alembic/versions/0001_baseline.py`, `0002_users_and_wallet_features.py` | The 0.1 schema, and Day 1's additions |
+| `alembic/versions/0001_baseline.py`, `0002_users_and_wallet_features.py` | The 0.1 schema, and the sign-in and wallet additions |
 
-### Web app: new (`frontend/`)
+#### Web app: new (`frontend/`)
 
 - Setup: `package.json`, `package-lock.json`, `vite.config.ts`, `tsconfig*.json`, `index.html`,
   `public/theme-init.js`, `public/favicon.svg`, `.gitignore`
@@ -116,12 +279,12 @@ Every item below works against the real API. No page, button or number is a plac
 - Library (`src/lib/`): `api`, `auth`, `queries`, `theme`, `money`, `paylink`, `format`, `types`, `utils`,
   with tests `money.test.ts` and `paylink.test.ts`
 
-### Tests
+#### Tests
 
 - Modified: `tests/conftest.py`, `tests/test_settlement.py`, `tests/test_fraud.py`, `tests/test_web.py`
 - New: `tests/test_auth.py`, `tests/test_payments.py`, `tests/test_migrations.py`
 
-## Database changes
+### Database changes
 
 All in migration `0002_users_and_wallet_features`. It only adds; no existing column or row is changed or
 removed, and a 0.1 database is upgraded in place (tested).
@@ -137,7 +300,7 @@ removed, and a 0.1 database is upgraded in place (tested).
 The `CHECK (balance_cents >= 0)` constraint and the unique idempotency key from 0.1 are unchanged. A test
 compares the migrations with the models so they can't drift apart.
 
-## Test results
+### Test results
 
 Measured on 2026-12-21 on Windows 11, Python 3.13, Node.js 22.14, SQLite.
 
@@ -170,61 +333,47 @@ admin queue and "Check with bank"; a non-admin opening the admin page; another u
 showing as not found; the demo shop hand-off, including the insufficient-balance message. The README's
 PowerShell API examples were run as written.
 
-## Known issues
+### Known issues (current status)
 
 - **Oracle and Docker are untested.** The migration was written for Oracle (identity columns, foreign
   keys) and CI has an Oracle job, but neither ran here.
 - **Camera scanning was not tried with a real camera.** The browser used for checks has none; decoding
   from an uploaded image was tested.
-- **The simulated bank forgets on restart.** Its records are in memory, so after a restart it answers
-  "never got it" for everything, and held payments are refunded at the next check.
-- **Two tabs refreshing at the same moment** can look like refresh-token reuse, which signs out that
-  sign-in in both tabs.
-- **No password reset or email verification yet**, and notification preferences are saved but no
-  notifications are sent.
-- **Lockouts are per account only.** There is no per-address rate limiting until Redis arrives.
+- ~~The simulated bank forgets on restart.~~ Fixed: its records are a table (`sim_bank_payments`).
+- ~~Two tabs refreshing at the same moment can look like refresh-token reuse.~~ Fixed: tabs take
+  turns through a browser lock (`navigator.locks`).
+- **No password reset or email verification yet.** Notifications are now sent in the app; email
+  copies go out only when `SMTP_HOST` is set.
+- ~~Lockouts are per account only.~~ Fixed: per-action rate limits in Redis.
 - **Charts group by UTC date**, so a payment just after local midnight east of UTC counts toward the
   previous day.
 - **PDF receipts use a Latin-1 font**, so characters outside it are replaced.
 - **Without `JWT_SECRET`, a development server restart signs everyone out** (a new random secret each run).
 - **The demo shop page loads its font from Google Fonts** (as before); offline it falls back to a system
   font.
-- The dashboard doesn't refresh by itself when the background job settles a held payment; it updates on
-  the next visit or window focus.
+- ~~The dashboard doesn't refresh by itself when a held payment settles.~~ Fixed: live
+  notifications refresh it.
 
-## Remaining Day 1 tasks
+### Remaining tasks
 
 - Run the Oracle test job and build the Docker image on a machine with Docker.
 - Try camera scanning on a phone.
-- Review and commit the Day 1 work.
 
-## Planned: Days 2 to 4
+## Planned next
 
-A proposal based on the full specification, to be confirmed at the start of each day.
+A proposal based on the full specification, to be confirmed before each part starts.
 
-**Day 2: payment engine and account security**
-- Double-entry ledger: immutable, balanced entries for every movement, available and reserved balances,
-  settlement accounts, reconciliation reports, compensating entries for reversals.
-- The full state machine (`INITIATED` to `PARTIALLY_REFUNDED`) with a state history table.
-- Refunds and partial refunds, cancellation, payment requests, payment links, scheduled and recurring
-  payments, transaction limits.
-- Email verification, password reset, optional TOTP two-factor sign-in, session and device management,
-  audit log.
-- Redis: rate limiting, short-lived tokens; Mailpit for local email.
-
-**Day 3: fraud models, money insights and merchants**
+**Fraud models, money insights and merchants**
 - Fraud pipeline: synthetic, clearly labelled training data; leakage-safe features; Isolation Forest and
   XGBoost with the rules as a fallback; a 0 to 100 risk score with configurable actions; SHAP
   explanations; fraud monitoring dashboard with review actions. Metrics reported only as measured.
-- Expense categories, budgets and alerts, savings goals, subscription detection, spending analytics.
-- Merchant sandbox: registration, test API keys, payment intents, checkout sessions, hosted checkout,
-  signed webhooks with retries and logs, merchant dashboard, integration samples.
+- Expense categories, budgets and alerts, spending analytics.
+- Merchant sandbox: test API keys, payment intents, hosted checkout, signed webhooks with retries.
+- Partial refunds, payment requests, scheduled and recurring payments, transaction limits.
 
-**Day 4: AI assistant, events and operations**
+**AI assistant and operations**
 - LangGraph financial assistant on Ollama (optional OpenAI-compatible API) with read-only, user-scoped
   tools, deterministic arithmetic, streaming, history and prompt-injection defences.
-- Kafka with a transactional outbox, idempotent consumers and dead-letter queues; Celery workers;
-  WebSocket notifications.
-- Prometheus, Grafana and OpenTelemetry; health and readiness checks; Locust load tests with measured
-  results.
-- Docker Compose profiles, GitHub Actions, architecture and sequence diagrams, screenshots.
+- Email verification, password reset, optional TOTP, device management.
+- Prometheus, Grafana and OpenTelemetry; Locust load tests with measured results.
+- GitHub Actions, architecture and sequence diagrams, screenshots.

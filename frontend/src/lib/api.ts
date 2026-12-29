@@ -33,16 +33,27 @@ export function onSession(listener: (session: TokenOut | null) => void) {
 
 const WEB = { "X-Requested-With": "paystream-web" };
 
-/**
- * Trades the refresh cookie for a new access token. Concurrent callers share one request:
- * a refresh token works once, so two parallel refreshes would sign the user out.
- */
-export function refreshSession(): Promise<TokenOut | null> {
-  refreshing ??= fetch("/api/v1/auth/refresh", {
+function postRefresh(): Promise<Response> {
+  return fetch("/api/v1/auth/refresh", {
     method: "POST",
     credentials: "same-origin",
     headers: WEB,
-  })
+  });
+}
+
+/**
+ * Trades the refresh cookie for a new access token. A refresh token works once, and the
+ * server treats a second use as theft and signs the user out everywhere. So callers in
+ * this tab share one request, and tabs take turns through a browser-wide lock: by the
+ * time the next tab's turn comes, the cookie it sends is the new one.
+ */
+export function refreshSession(): Promise<TokenOut | null> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  const request: Promise<Response> = locks
+    ? // resolves with the callback's result once its promise settles
+      (locks.request("paystream-refresh", () => postRefresh()) as unknown as Promise<Response>)
+    : postRefresh();
+  refreshing ??= request
     .then(async (r) => (r.ok ? ((await r.json()) as TokenOut) : null))
     .catch(() => null)
     .then((session) => {

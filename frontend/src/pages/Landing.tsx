@@ -31,6 +31,9 @@ function example(status: Txn["status"], attempts: number): Txn {
     recipient: { name: "Corner Café", handle: "cornercafe" },
     attempts,
     created_at: new Date().toISOString(),
+    updated_at: null,
+    failure_reason: null,
+    can_refund: false,
   };
 }
 
