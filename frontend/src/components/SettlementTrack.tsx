@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { Check, Clock3, Landmark, Undo2, Wallet } from "lucide-react";
+import { Check, Clock3, Landmark, ShieldAlert, Undo2, Wallet } from "lucide-react";
 import type { Txn } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -30,6 +30,8 @@ function stops(txn: Txn): Stop[] {
   switch (txn.status) {
     case "COMPLETED":
       return [reserved, { label: "Bank", note: `Confirmed, ${attempts}`, tone: "done", icon: Landmark }, { label: "Delivered", note: `To ${txn.recipient.name}`, tone: "done", icon: Check }];
+    case "ON_HOLD":
+      return [reserved, { label: "Security check", note: "Held before the bank", tone: "wait", icon: ShieldAlert }, { label: "Delivered", note: "Waiting", tone: "idle", icon: Check }];
     case "UNKNOWN":
       return [reserved, { label: "Bank", note: `Not confirmed yet, ${attempts}`, tone: "wait", icon: Clock3 }, { label: "Held", note: "Until the bank confirms", tone: "idle", icon: Check }];
     case "REVERSED":

@@ -102,8 +102,27 @@ interface Options {
   signal?: AbortSignal;
 }
 
+/**
+ * A random id for this browser, kept in local storage. The server stores only a keyed
+ * hash of it, to tell a payment from a device used before from one from a new device.
+ */
+function deviceId(): string | null {
+  try {
+    let id = localStorage.getItem("ps_device");
+    if (!id) {
+      id = crypto.randomUUID();
+      localStorage.setItem("ps_device", id);
+    }
+    return id;
+  } catch {
+    return null; // storage blocked: the server falls back to the browser and network
+  }
+}
+
 async function send(path: string, opts: Options): Promise<Response> {
   const headers: Record<string, string> = { ...WEB };
+  const device = deviceId();
+  if (device) headers["X-Device-Id"] = device;
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
@@ -135,6 +154,31 @@ export async function request(path: string, opts: Options = {}): Promise<Respons
 export async function api<T>(path: string, opts: Options = {}): Promise<T> {
   const response = await request(path, opts);
   return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+/**
+ * Posts and reads a Server-Sent Events reply, one JSON object per `data:` line, calling
+ * onEvent for each as it arrives.
+ */
+export async function stream<T>(path: string, body: unknown, onEvent: (event: T) => void, signal?: AbortSignal): Promise<void> {
+  const response = await request(path, { method: "POST", body, signal });
+  if (!response.body) throw new ApiError(0, "This browser can't read streamed replies.");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let end = buffer.indexOf("\n\n");
+    while (end >= 0) {
+      const block = buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      for (const line of block.split("\n")) {
+        if (line.startsWith("data: ")) onEvent(JSON.parse(line.slice(6)) as T);
+      }
+      end = buffer.indexOf("\n\n");
+    }
+  }
 }
 
 /** Downloads a file from the API with the user's credentials. */

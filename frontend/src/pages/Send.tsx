@@ -3,6 +3,7 @@ import { ArrowLeft, BookmarkPlus, Download, KeyRound, ScanLine, Search, Store } 
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
+import { HeldPayment } from "@/components/HeldPayment";
 import { PinDialog } from "@/components/PinDialog";
 import { SettlementTrack } from "@/components/SettlementTrack";
 import { PageHeader } from "@/components/States";
@@ -177,6 +178,7 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
     PROCESSING: "Sending payment",
     COMPLETED: "Payment sent",
     UNKNOWN: "Waiting for the bank",
+    ON_HOLD: "Held for a security check",
     REVERSED: "Payment didn't go through",
     CANCELLED: "Payment cancelled",
     FAILED: "Payment failed",
@@ -201,6 +203,7 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
           {explainer}
         </p>
       )}
+      {txn.status === "ON_HOLD" && <HeldPayment txn={txn} />}
       <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 border-t border-line pt-4 text-[15px]">
         <dt className="text-muted">Reference</dt>
         <dd className="tabular">{txn.reference}</dd>

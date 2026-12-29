@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, CircleDashed, Clock3, RotateCcw, Undo2, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, CircleDashed, Clock3, RotateCcw, ShieldAlert, Undo2, XCircle } from "lucide-react";
 import type { Txn, TxnStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -11,6 +11,7 @@ const STATUS: Record<TxnStatus, { label: string; icon: typeof Clock3; tone: stri
   PENDING: processing,
   PROCESSING: processing,
   UNKNOWN: { label: "Awaiting bank", icon: Clock3, tone: "bg-wait-soft text-wait" },
+  ON_HOLD: { label: "Security check", icon: ShieldAlert, tone: "bg-wait-soft text-wait" },
   FAILED: { label: "Failed", icon: XCircle, tone: "bg-risk-soft text-risk" },
   REVERSED: { label: "Returned", icon: Undo2, tone: "bg-back-soft text-back" },
   CANCELLED: { label: "Cancelled", icon: Ban, tone: "bg-back-soft text-back" },
@@ -19,7 +20,7 @@ const STATUS: Record<TxnStatus, { label: string; icon: typeof Clock3; tone: stri
 };
 
 /** Statuses where the payer's money is held, waiting on an outcome. */
-export const HELD_STATUSES: ReadonlySet<TxnStatus> = new Set(["INITIATED", "VALIDATING", "PENDING", "PROCESSING", "UNKNOWN", "REFUND_PENDING"]);
+export const HELD_STATUSES: ReadonlySet<TxnStatus> = new Set(["INITIATED", "VALIDATING", "PENDING", "PROCESSING", "UNKNOWN", "ON_HOLD", "REFUND_PENDING"]);
 /** Statuses that ended without the money arriving. */
 export const UNSUCCESSFUL_STATUSES: ReadonlySet<TxnStatus> = new Set(["FAILED", "REVERSED", "CANCELLED"]);
 
@@ -43,6 +44,13 @@ export function statusExplainer(txn: Txn): string | null {
       return out
         ? "The bank didn't confirm this payment yet. The money is held, not lost: PayStream keeps asking the bank and finishes or returns the payment once it knows."
         : "The bank hasn't confirmed this payment yet. It arrives once the bank does.";
+    case "ON_HOLD":
+      if (!out) return "This payment is on its way.";
+      if (txn.risk_action === "verify")
+        return "This payment looks unusual for your account, so PayStream is holding it until you confirm it was you. The money is reserved, not sent.";
+      if (txn.risk_action === "review")
+        return "This payment is waiting for a check by PayStream's fraud team. The money is reserved, not sent. If it wasn't you, cancel it.";
+      return "This payment is on a short security hold. It goes through when the hold ends unless you cancel it. The money is reserved, not sent.";
     case "INITIATED":
     case "VALIDATING":
     case "PENDING":

@@ -1,7 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { HELD_STATUSES } from "@/components/Status";
-import type { Beneficiary, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
+import type { Beneficiary, Categories, Conversation, FraudOverview, Insights, ModelCard, ModelList, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
 
 export const keys = {
   wallet: ["wallet"] as const,
@@ -15,6 +15,13 @@ export const keys = {
   notifications: (filter: string) => ["notifications", filter] as const,
   unread: ["notifications-unread"] as const,
   admin: ["admin"] as const,
+  insights: (month: string) => ["insights", month] as const,
+  categories: ["categories"] as const,
+  txnCategory: (id: number) => ["txn-category", id] as const,
+  fraud: ["fraud"] as const,
+  conversations: ["conversations"] as const,
+  conversation: (id: number) => ["conversation", id] as const,
+  models: ["assistant-models"] as const,
 };
 
 export const useWallet = () =>
@@ -60,6 +67,32 @@ export const useNotifications = (unreadOnly: boolean) =>
     queryFn: () => api<NotificationPage>(`/api/v1/notifications?limit=50${unreadOnly ? "&unread_only=true" : ""}`),
   });
 
+export const useInsights = (month: string) =>
+  useQuery({
+    queryKey: keys.insights(month),
+    queryFn: () => api<Insights>(`/api/v1/insights${month ? `?month=${month}` : ""}`),
+    placeholderData: (previous) => previous,
+  });
+
+export const useCategories = () =>
+  useQuery({ queryKey: keys.categories, queryFn: () => api<Categories>("/api/v1/categories") });
+
+export const useFraudOverview = (days: number) =>
+  useQuery({
+    queryKey: [...keys.fraud, "overview", days],
+    queryFn: () => api<FraudOverview>(`/api/v1/fraud/overview?days=${days}`),
+    refetchInterval: 30_000,
+  });
+
+export const useModelCard = () =>
+  useQuery({ queryKey: [...keys.fraud, "model"], queryFn: () => api<ModelCard>("/api/v1/fraud/model") });
+
+export const useConversations = () =>
+  useQuery({ queryKey: keys.conversations, queryFn: () => api<Conversation[]>("/api/v1/assistant/conversations") });
+
+export const useModels = () =>
+  useQuery({ queryKey: keys.models, queryFn: () => api<ModelList>("/api/v1/assistant/models"), staleTime: 60_000 });
+
 export const useBeneficiaries = () =>
   useQuery({
     queryKey: keys.beneficiaries,
@@ -75,7 +108,7 @@ export const useRecentPayees = () =>
 /** After money moves, everything that shows a balance or a list is stale. */
 export function invalidateMoney(client: QueryClient) {
   return Promise.all(
-    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"]].map(
+    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"], ["insights"], keys.fraud].map(
       (queryKey) => client.invalidateQueries({ queryKey }),
     ),
   );

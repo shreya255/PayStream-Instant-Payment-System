@@ -3,6 +3,9 @@ import {
   ArrowLeftRight,
   Bell,
   BookOpen,
+  BotMessageSquare,
+  ChartPie,
+  ShieldAlert,
   ChevronsLeft,
   ChevronsRight,
   LayoutDashboard,
@@ -48,11 +51,14 @@ const NAV = [
   { to: "/receive", label: "Receive", icon: QrCode },
   { to: "/scan", label: "Scan and pay", icon: ScanLine },
   { to: "/transactions", label: "Transactions", icon: ArrowLeftRight },
+  { to: "/insights", label: "Insights", icon: ChartPie },
+  { to: "/assistant", label: "Assistant", icon: BotMessageSquare },
   { to: "/beneficiaries", label: "Beneficiaries", icon: Users },
   { to: "/notifications", label: "Notifications", icon: Bell },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 const ADMIN = { to: "/admin", label: "Operations", icon: ShieldCheck };
+const FRAUD = { to: "/fraud", label: "Fraud monitoring", icon: ShieldAlert };
 
 function UnreadBadge({ count, collapsed }: { count: number; collapsed?: boolean }) {
   if (count <= 0) return null;
@@ -67,7 +73,7 @@ function UnreadBadge({ count, collapsed }: { count: number; collapsed?: boolean 
 
 function NavItems({ collapsed, onNavigate }: { collapsed?: boolean; onNavigate?: () => void }) {
   const { user } = useAuth();
-  const items = user?.role === "admin" ? [...NAV, ADMIN] : NAV;
+  const items = user?.role === "admin" ? [...NAV, FRAUD, ADMIN] : user?.role === "fraud_analyst" ? [...NAV, FRAUD] : NAV;
   const unread = useUnreadCount().data ?? 0;
   return (
     <nav aria-label="Main" className="grid gap-0.5">

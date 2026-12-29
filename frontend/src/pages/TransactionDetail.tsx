@@ -5,6 +5,8 @@ import { Link, useParams } from "react-router";
 import { toast } from "sonner";
 import { PinDialog } from "@/components/PinDialog";
 import { SettlementTrack } from "@/components/SettlementTrack";
+import { CategoryPicker } from "@/components/CategoryPicker";
+import { HeldPayment } from "@/components/HeldPayment";
 import { EmptyState, ErrorState } from "@/components/States";
 import { HELD_STATUSES, StatusBadge, statusExplainer } from "@/components/Status";
 import { Timeline } from "@/components/Timeline";
@@ -124,7 +126,12 @@ export default function TransactionDetail() {
 
         <SettlementTrack txn={txn} className="mt-8" />
 
-        {explainer && (
+        {txn.status === "ON_HOLD" && txn.direction === "out" ? (
+          <div className="mt-6 grid gap-3">
+            <p className="text-[15px]" role="status">{explainer}</p>
+            <HeldPayment txn={txn} />
+          </div>
+        ) : explainer && (
           <p className={cn("mt-6 rounded-xl px-4 py-3 text-[15px]", HELD_STATUSES.has(txn.status) ? "bg-wait-soft" : "bg-back-soft")} role="status">
             {explainer}
             {txn.failure_reason && <span className="mt-1 block text-sm text-muted">Reason: {txn.failure_reason}</span>}
@@ -153,6 +160,10 @@ export default function TransactionDetail() {
           <dd>{txn.kind === "TOP_UP" ? "Demo funds (simulated)" : txn.direction === "out" ? "Payment sent" : "Payment received"}</dd>
           <dt className="text-muted">Description</dt>
           <dd>{txn.description ?? "None"}</dd>
+          <dt className="text-muted">Category</dt>
+          <dd>
+            <CategoryPicker txn={txn} />
+          </dd>
           {txn.kind === "TRANSFER" && (
             <>
               <dt className="text-muted">Bank attempts</dt>

@@ -8,6 +8,7 @@ const WORDS: Record<TxnStatus, string> = {
   PENDING: "Money reserved",
   PROCESSING: "Sent to the bank",
   UNKNOWN: "Waiting for the bank to confirm",
+  ON_HOLD: "Held for a security check",
   COMPLETED: "Completed",
   FAILED: "Failed",
   REVERSED: "Money returned to the sender",

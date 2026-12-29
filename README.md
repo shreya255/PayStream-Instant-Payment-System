@@ -10,8 +10,15 @@ worker learns from the (simulated) bank what really happened. Payment events go 
 transactional outbox to an in-process bus or Apache Kafka, Redis handles rate limits, sessions and caches,
 Celery runs the background jobs, and people get live notifications over a WebSocket.
 
+Every payment is scored for fraud before the bank sees it, by an XGBoost model and an Isolation Forest
+trained on synthetic data, with the rules as a fallback; risky payments are held for the payer to confirm,
+for a short wait, or for a fraud analyst, who works from a monitoring page with SHAP explanations. People
+see where their money goes on an Insights page with categories and budgets, and can ask a LangGraph
+assistant about their own account. It runs on a free local model through Ollama, can only read, and
+checks every figure in its answer against the data.
+
 **No real money moves.** Balances are simulated, the bank is simulated, and the app never asks for card
-or bank details. The "AI" features are planned for later; see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+or bank details. Progress and measured results are in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## What you can do
 
@@ -25,9 +32,13 @@ or bank details. The "AI" features are planned for later; see [IMPLEMENTATION_PL
 | Add demo funds | Up to $1,000.00 at a time, from a simulated reserve |
 | Transaction history | Search, filter by date, amount, status and type, sort, page, export CSV, open details with the full status history, download a PDF receipt |
 | Refunds | The recipient of a completed payment can give it back, confirmed with their PIN |
+| Security check | A payment that looks unusual for your account is held: confirm it was you with your PIN, wait out a short hold, or wait for the fraud team. You can cancel it while it's held. |
+| Insights | Spending by category, income against spending, budgets with alerts at 80% and 100%, regular payments, unusual spending, your largest payments, your own categories |
+| Assistant | Ask about your balance, spending, budgets, failed or suspicious payments, in plain words. Answers stream in, with cards linking to the payments. It can't move money. |
 | Notifications | Live alerts for payments sent, received, waiting on the bank, returned, refunded and flagged; unread count, history, mark as read or unread |
 | Beneficiaries | Save, rename and remove payees; recently paid people are suggested |
 | Settings | Name, password, PIN, theme (light, dark or match device), notification choices |
+| Fraud monitoring (admins and fraud analysts) | Payments scored and flagged, score distribution, daily trend, the held queue, each case with its reasons and history, approve or reject, the model's measured metrics |
 | Operations (admins) | Reconciliation queue with counts, "Check with bank" and manual resolution with evidence; each payment's journals and bank checks; ledger verification; event delivery failures with retry; background job status; the audit log |
 
 There is also a demo shop at `/checkout.html` that hands its payment over to PayStream.
@@ -83,6 +94,9 @@ stateDiagram-v2
     VALIDATING --> PENDING: money reserved
     PENDING --> PROCESSING: sent to the bank
     PENDING --> CANCELLED: never reached the bank
+    PENDING --> ON_HOLD: the fraud check holds it
+    ON_HOLD --> PENDING: confirmed, approved, or the hold ended
+    ON_HOLD --> CANCELLED: cancelled, rejected, or not confirmed in time
     PROCESSING --> COMPLETED: bank confirmed
     PROCESSING --> UNKNOWN: bank didn't answer
     PROCESSING --> FAILED: bank never got it
@@ -105,10 +119,11 @@ history. A request rejected before `PENDING` (wrong PIN, not enough money) rolls
 |--------|----------|--------------------|
 | `PENDING`, `PROCESSING` | Processing | Reserved: out of the sender's available balance, not yet with the receiver |
 | `UNKNOWN` | Awaiting bank | Reserved. Not released until the bank says it never got the payment. |
+| `ON_HOLD` | Security check | Reserved, not yet sent to the bank. The payee sees an ordinary pending payment. |
 | `COMPLETED` | Completed | With the receiver |
 | `FAILED` | Failed | Saved in the same commit as `REVERSED`, so money is never left held under it |
 | `REVERSED` | Returned | Back with the sender |
-| `CANCELLED` | Cancelled | Back with the sender: the payment was stuck before it reached the bank |
+| `CANCELLED` | Cancelled | Back with the sender: the payment was stuck before it reached the bank, or a held payment was cancelled or rejected |
 | `REFUND_PENDING` | Refunding | Reserved in the receiver's wallet, on its way back |
 | `REFUNDED` | Refunded | Back with the sender |
 
@@ -170,12 +185,110 @@ CASH + SETTLEMENT equals the sum of every wallet.
 | An event arrives twice | Every consumer records the event IDs it has processed, in the same commit as its work, and skips repeats |
 | Someone else's phone sends money | Payments need the account's transaction PIN; five wrong tries pause payments for 15 minutes |
 
-The fraud rules are `amount_threshold` (at least `FRAUD_AMOUNT_THRESHOLD_CENTS`) and `high_velocity` (more
-than `FRAUD_VELOCITY_MAX` payments from one wallet within `FRAUD_VELOCITY_WINDOW_SECONDS`). They run after
-the response, flag payments for review, publish `fraud.detected`, and never block a payment.
+Between reserving and settling, every payment is scored by the fraud check (see [Fraud scoring](#fraud-scoring)).
+A held payment stays reserved, so the ledger and the guarantees above don't change.
 
 All money is stored and computed as integer cents, in the API and in the web app. Floating point is never
 used for an amount.
+
+## Fraud scoring
+
+Every outgoing payment is scored from 0 to 100 after its money is reserved and before the bank sees it.
+
+```mermaid
+flowchart LR
+    R["PENDING<br/>money reserved"] --> F["20 features from the<br/>payer's history so far"]
+    F --> X["XGBoost<br/>calibrated probability"]
+    F --> I["Isolation Forest<br/>anomaly percentile"]
+    R --> U["Rules<br/>large amount, many payments a minute"]
+    X & I & U --> S["Score 0 to 100"]
+    S -- "low 0 to 30" --> A["approve: on to the bank"]
+    S -- "medium 31 to 60" --> V["verify: the payer confirms with their PIN"]
+    S -- "high 61 to 80" --> H["hold: goes through after 30 minutes<br/>unless the payer cancels"]
+    S -- "critical 81 to 100" --> W["review: a fraud analyst decides"]
+```
+
+- **Score** = 100 × (0.9 × the model's calibrated probability + 0.1 × how far the payment sits in the
+  top tenth of anomalies), plus 40 points for each rule it trips, capped at 100. The bands and what each
+  does are settings (`FRAUD_BAND_*`, `FRAUD_ACTION_*`).
+- **A held payment** is `ON_HOLD`: still reserved, not sent. Confirming, approving or the end of a timed
+  hold sends it on; cancelling, rejecting or not confirming in time (10 minutes) cancels it and releases
+  the money. An analyst has 24 hours before an unreviewed payment is cancelled. The payee sees an
+  ordinary pending payment and never the score.
+- **Without the model** (missing, failing to load, or `FRAUD_MODEL_ENABLED=false`), the rules alone score
+  payments and each assessment records that it was made in rules-only mode.
+- **Explanations:** SHAP values for the model's part, the rules that fired and the anomaly percentile,
+  written as sentences ("First payment to this payee", "The payee's account is 2 days old"). The analyst
+  page shows the probability and the anomaly percentile separately, and says that the percentile is not
+  a probability.
+
+**Training data is synthetic.** `python -m app.ml.dataset` simulates 180 days of PayStream users from a
+fixed seed, with three labelled fraud patterns (account takeover, rapid-fire gift card and gaming runs,
+mule scams) and legitimate payments that look like them on purpose (big purchases, a first payment to a
+new person, late nights, new phones, rent, group collections). Every feature is computed from the history
+before each payment only, by the same code that scores live payments. `python -m app.ml.train` splits
+by time (70% train, 15% validation, 15% test), fills gaps and encodes on training data only, oversamples
+fraud in the training split only, tunes XGBoost on validation, calibrates it, trains the Isolation
+Forest on normal payments, and saves a versioned bundle with its metrics under `ml/artifacts/fraud/`.
+
+Measured on the test split (8,129 simulated payments, 100 of them fraud), the bundle in this repository:
+
+| Scorer | ROC-AUC | PR-AUC | Precision | Recall | False positives |
+|--------|---------|--------|-----------|--------|-----------------|
+| XGBoost alone | 0.994 | 0.953 | 0.894 | 0.930 | 11 |
+| Score, held at 31 and above | 0.993 | 0.944 | 0.740 | 0.940 | 33 |
+| Score, 61 and above | | | 0.936 | 0.870 | 6 |
+| Rules alone | | | 0.742 | 0.230 | 8 |
+
+These numbers describe the simulated patterns only. They say nothing about real-world fraud. The full
+evaluation is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) and on the model card in Fraud
+monitoring.
+
+## Money insights
+
+Payments are put in categories automatically. In order: your own choice for that payment, your rule for
+that payee, a keyword in the note ("lunch", "uber", "rent"), then the payee (a shop's category, or
+"Friends & family" for a person). You can change any payment's category, apply it to the payee's later
+payments, and add your own categories. Your categories are yours: the other person never sees them. The Insights page shows a month at a
+time: money in and out, spending by category, income against spending over six months, budgets with a
+month-end forecast, regular payments (weekly, fortnightly or monthly) with the next expected date,
+spending that is unusual for you, and your largest payments. A notification goes out once when a budget
+reaches 80% and once at 100%.
+
+## AI assistant
+
+The assistant answers questions about your own account, such as "How much did I spend this month?",
+"Why did my last payment fail?", "Compare my expenses for the last two months" or "Am I exceeding my
+budget?". It is built with LangGraph:
+
+```mermaid
+flowchart LR
+    Q["Question"] --> G{"guard"}
+    G -- "move money, other people,<br/>instruction overrides, SQL" --> N["Fixed reply"]
+    G --> C{"classify"}
+    C --> T["transactions agent"] & A["analytics agent"] & F["fraud agent"] & B["budget agent"]
+    T & A & F & B --> R["respond"]
+    R --> V{"validate"}
+    V -- "every figure is in the data" --> OK["The model's answer"]
+    V -- "a figure isn't" --> D["An answer written from the data"]
+```
+
+- **Read-only tools only.** `get_wallet_balance`, `get_transaction_history`, `get_transaction_status`,
+  `get_monthly_expenses`, `get_category_spending`, `compare_monthly_spending`, `get_largest_transactions`,
+  `get_failed_transactions`, `get_budget_status`, `get_fraud_alerts`, `generate_spending_summary`. They
+  read through the same services as the pages, for the signed-in person only, and take no account or
+  user argument. None can move money. All sums are worked out by the tools in integer cents, not by the
+  model.
+- **Each agent may call only its own tools.** When the model asks for any other tool, or for one with
+  bad arguments, the agent runs its fixed plan for the question instead.
+- **Validation** checks every amount, payment reference and percentage in the model's answer against
+  the tool results. An answer with a figure that isn't there is replaced by one written from the data.
+  Text in payment notes never counts as data, so a note can't plant numbers in an answer.
+- **Models.** Ollama by default (free, runs on your computer; `qwen2.5:3b` works on a laptop CPU), any
+  server with an OpenAI-compatible API, or none: without a model, the assistant still answers the
+  supported questions straight from the data and says so. The model picker lists what is available.
+- **History.** Conversations are saved for their owner, who can delete them, and are never written to
+  the logs. Answers stream in, with cards that show the figures and link to the payments.
 
 ## Events, background jobs and live notifications
 
@@ -199,7 +312,7 @@ flowchart LR
 | `payment.completed` | A payment completes |
 | `payment.failed` | A payment fails or is cancelled |
 | `payment.reversed` | A failed payment's hold is released, or a payment is refunded |
-| `fraud.detected` | The fraud rules flag a payment |
+| `fraud.detected` | The fraud check scores a payment medium or above |
 | `notification.requested` | A notification is created (for email delivery) |
 | `reconciliation.requested` | A payment becomes `UNKNOWN` |
 
@@ -317,6 +430,30 @@ npm --prefix frontend run dev
 
 Then open http://localhost:5173.
 
+**For the assistant's language model** (optional), install [Ollama](https://ollama.com/download) and
+download the default model, about 2 GB:
+
+```powershell
+ollama pull qwen2.5:3b
+```
+
+The assistant finds it within 20 seconds; no restart needed. Without it, the assistant answers from your
+data without a model.
+
+**The fraud model** is already trained and saved in `ml/artifacts/fraud/`. To rebuild the synthetic data
+and retrain it (about a minute):
+
+```powershell
+.venv\Scripts\python -m app.ml.dataset
+```
+
+```powershell
+.venv\Scripts\python -m app.ml.train
+```
+
+Training writes a new version next to the old one and points `ml/artifacts/fraud/CURRENT` at it; the
+server uses it from the next payment. `--quick` tries two settings instead of the full grid.
+
 ### Option 2: Docker, with Oracle, Redis, Celery and optionally Kafka
 
 Requires Docker Desktop. Copy `.env.example` to `.env` if you want to change any setting.
@@ -351,6 +488,9 @@ docker compose --profile dev up web-dev
 
 runs the Vite dev server with hot reload at http://localhost:5173, against the API container.
 
+The image includes the trained fraud model. For the assistant, run Ollama on your computer as in
+option 1; the containers reach it at `host.docker.internal:11434`.
+
 `docker compose down` removes the containers and the Oracle data with them.
 
 ### Demo accounts (local development only)
@@ -366,16 +506,22 @@ refuses to run.
 | `carol@demo.example.com` | `@carol` | user |
 | `dave@demo.example.com` | `@dave` | user |
 | `admin@demo.example.com` | `@ada-admin` | admin |
+| `analyst@demo.example.com` | `@ana-analyst` | fraud analyst: sees Fraud monitoring, not Operations |
 
 The password for all of them is `paystream-demo-1` (change it with `DEMO_PASSWORD` before the first start),
 and the transaction PIN is `1234`. The demo shop's wallet is `@cornercafe`.
 
-The demo data includes 20 payments, one payment the fraud rules flag, and a few saved beneficiaries. Most
+The demo data includes 20 payments and a few saved beneficiaries. Most
 completed; one was returned because the bank never got it. Two are held for the bank when the app first
 starts: "Bike repair" ($25.63) settles about a minute later, and "Plants" ($40.64) waits out a bank outage
 and is then returned. Reconciliation resolves both within about two minutes; to keep them held for a demo
 of the Operations page, start the server with `RECONCILE_INTERVAL_SECONDS=0`. Every demo payment has its
 ledger journals, so the ledger verifies as balanced from the start.
+
+On first start the seed also sends nine payments through the live fraud check, so Fraud monitoring has
+real scores: a coffee, a lunch, then seven $25.00 gift card purchases by Bob from a device he has never
+used, at `@gifthub`, a demo shop. The model decides what happens to them; with the bundle in this
+repository the last two are held (one for a timed hold, one for an analyst). Alice and Bob have budgets.
 
 ## Configuration
 
@@ -411,8 +557,19 @@ development.
 | `RECONCILE_BACKOFF_BASE_SECONDS`, `RECONCILE_BACKOFF_MAX_SECONDS` | `30`, `3600` | Gaps between checks of one payment: base, doubling, up to the cap |
 | `RECONCILE_MAX_ATTEMPTS` | `10` | Unanswered checks before a payment needs review |
 | `STUCK_AFTER_SECONDS` | `120` | `PENDING` or `PROCESSING` this long counts as stuck |
-| `FRAUD_AMOUNT_THRESHOLD_CENTS` | `1000000` | Flags payments of at least this amount ($10,000) |
-| `FRAUD_VELOCITY_MAX`, `FRAUD_VELOCITY_WINDOW_SECONDS` | `5`, `60` | Flags a wallet with more payments than this in the window |
+| `FRAUD_SCREENING_ENABLED` | `true` | Score payments before they reach the bank. `false` sends them straight on. |
+| `FRAUD_MODEL_ENABLED` | `true` | Use the trained model. `false` scores with the rules alone. |
+| `FRAUD_MODEL_DIR` | `ml/artifacts/fraud` | Where the model bundles are; `CURRENT` names the one in use |
+| `FRAUD_BAND_MEDIUM`, `FRAUD_BAND_HIGH`, `FRAUD_BAND_CRITICAL` | `31`, `61`, `81` | Lowest score of each band |
+| `FRAUD_ACTION_LOW` … `FRAUD_ACTION_CRITICAL` | `approve`, `verify`, `hold`, `review` | What each band does |
+| `FRAUD_VERIFY_MINUTES`, `FRAUD_HOLD_MINUTES`, `FRAUD_REVIEW_HOURS` | `10`, `30`, `24` | Time to confirm, length of a timed hold, time for an analyst |
+| `FRAUD_RULE_POINTS` | `40` | Points added for each rule a payment trips |
+| `FRAUD_AMOUNT_THRESHOLD_CENTS` | `1000000` | The large-amount rule: payments of at least this ($10,000) |
+| `FRAUD_VELOCITY_MAX`, `FRAUD_VELOCITY_WINDOW_SECONDS` | `5`, `60` | The velocity rule: more payments than this from one wallet in the window |
+| `LLM_PROVIDER` | `ollama` | `ollama`, `openai` (any OpenAI-compatible server) or `none` |
+| `OLLAMA_BASE_URL`, `LLM_MODEL` | `http://localhost:11434`, `qwen2.5:3b` | Where Ollama runs, and the model chosen by default |
+| `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODELS` | unset | An OpenAI-compatible server, its key, and the model names to offer (comma-separated) |
+| `LLM_TIMEOUT_SECONDS` | `90` | Longest wait for a model's answer |
 | `DEMO_TOPUP_MAX_CENTS` | `100000` | Largest single "Add demo funds" ($1,000) |
 | `SEED_DEMO_DATA` | `true` | Development only: create the demo users and payments |
 | `DEMO_PASSWORD` | `paystream-demo-1` | Development only: the demo users' password |
@@ -464,6 +621,10 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/payments -Heade
 | Payments | `GET /api/v1/recipients/{handle}`, `POST /api/v1/payments` |
 | Transactions | `GET /api/v1/transactions` (filters, sorting, pages), `/export.csv`, `/{id}`, `/{id}/timeline`, `/{id}/receipt.pdf`, `POST /{id}/refund` |
 | Beneficiaries | `GET` and `POST /api/v1/beneficiaries`, `PATCH` and `DELETE /api/v1/beneficiaries/{id}`, `GET /api/v1/payees/recent` |
+| Held payments | `POST /api/v1/transactions/{id}/confirm` (with the PIN), `POST /api/v1/transactions/{id}/cancel` |
+| Insights | `GET /api/v1/insights?month=YYYY-MM`, `GET` and `POST /api/v1/categories`, `DELETE /api/v1/categories/{name}`, `GET` and `PUT /api/v1/transactions/{id}/category`, `GET` and `PUT /api/v1/budgets`, `DELETE /api/v1/budgets/{id}` |
+| Assistant | `GET /api/v1/assistant/models`, `GET /api/v1/assistant/conversations`, `GET` and `DELETE /conversations/{id}`, `POST /api/v1/assistant/chat` (Server-Sent Events) |
+| Fraud monitoring (admins and fraud analysts) | `GET /api/v1/fraud/overview`, `/alerts`, `/transactions/{id}`, `POST /transactions/{id}/decision`, `GET /reviews`, `/model` |
 | Notifications | `GET /api/v1/notifications` (pages, unread only), `/unread-count`, `PATCH /{id}`, `POST /read-all`, `POST /ws-ticket`, WebSocket `/ws?ticket=` |
 | Administration | `GET /api/v1/admin/review`, `/reconciliation`, `/transactions/{id}` (journals, checks, bank record), `POST /transactions/{id}/reconcile`, `POST /transactions/{id}/resolve`, `GET /ledger/verify`, `/dead-letters`, `POST /dead-letters/{id}/retry`, `GET /audit`, `/system` |
 | Health | `GET /health/live` (the process is up), `GET /health/ready` (database, Redis, event bus and outbox backlog; `503` when the database or Redis is down) |
@@ -474,7 +635,7 @@ characters.
 | Status | Cause |
 |--------|-------|
 | `401` | Not signed in, or the access token expired (refresh it) |
-| `403` | Wrong PIN, or an admin endpoint called by a user |
+| `403` | Wrong PIN, or an admin or fraud monitoring endpoint called without that role |
 | `404` | No such handle, or a transaction that isn't yours |
 | `409` | No PIN set yet, a duplicate email, handle or beneficiary, an `Idempotency-Key` reused for a different payment, a payment already refunded, or a payment not waiting on the bank |
 | `422` | Invalid input, insufficient balance (also for a refund the receiver has already spent), or paying yourself |
@@ -500,12 +661,27 @@ app/
   worker.py             Celery app and schedule for the same jobs
   realtime.py           WebSocket connections and Redis pub/sub between API processes
   api/
-    deps.py             Signed-in user, wallet and admin checks
+    deps.py             Signed-in user, wallet, admin and analyst checks
     limits.py           Rate limits
     v1.py               The /api/v1 endpoints
     notifications.py    Notification list, read state, WebSocket
     admin.py            Reconciliation, ledger, dead letters, audit log, system status
     routes.py           The 0.1 endpoints
+    fraud.py            Fraud monitoring: overview, queues, cases, decisions, model card
+    insights.py         Insights, categories and budgets
+    assistant.py        Assistant chat (streamed), conversations, models
+  assistant/
+    graph.py            The LangGraph workflow: guard, classify, agents, respond, validate
+    tools.py            The read-only tools, scoped to one person
+    intents.py          Question routing by rules, with the model as a fallback
+    guard.py            Refuses money moves, other people, instruction overrides and SQL
+    validate.py         Checks every figure in an answer against the tool data
+    llm.py              Ollama and OpenAI-compatible models, and what is available
+  ml/
+    features.py         The 20 fraud features, the same for training and live payments
+    dataset.py          The synthetic training data
+    train.py            Split, preprocess, oversample, tune, calibrate, evaluate, save
+    model.py            Loads a bundle; scores and explains a payment with SHAP
   events/
     schemas.py          Topics and event schemas
     outbox.py           Writes events in the caller's transaction
@@ -529,9 +705,13 @@ app/
     notifications.py    Creating and reading notifications
     audit.py            The audit log, with secrets stripped
     history.py          Transaction views, timelines, dashboard summary, filters, CSV, PDF receipts
-    fraud.py            Background fraud rules
+    risk.py             The fraud check: score, bands, actions, holds, decisions, the rules fallback
+    devices.py          Device ids, stored as keyed hashes
+    insights.py         Categories, budgets, recurring and unusual spending
   static/checkout.html  "Pay with PayStream" demo shop
-alembic/                Migrations (0001: the 0.1 schema, 0002: users and wallets, 0003: ledger and reliability)
+alembic/                Migrations (0001: the 0.1 schema, 0002: users and wallets, 0003: ledger and reliability,
+                        0004: fraud scoring, insights and the assistant)
+ml/artifacts/fraud/     Trained model bundles with their metadata and metrics (synthetic data)
 frontend/               React, TypeScript, Tailwind CSS web app (Vite)
   src/pages/            One file per page
   src/components/       Layout, design system and shared pieces
@@ -547,7 +727,8 @@ Dockerfile              Builds the web app, then the API image that serves it (a
 
 The backend tests use a fresh SQLite file for each test, so the app doesn't need to be running. Redis is
 simulated with `fakeredis` and Kafka with librdkafka's built-in mock cluster, so neither needs to be
-installed.
+installed. The assistant's tests use a scripted stand-in for the language model, so Ollama isn't
+needed either, and the ML tests train a small model on a small generated dataset.
 
 ```powershell
 .venv\Scripts\python -m pytest -q

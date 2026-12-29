@@ -3,8 +3,207 @@
 This file records what has been built, what changed, how it was tested and what is left, so work can
 resume in a new session.
 
-**Current state:** sign-in and the wallet app, and the ledger with reliable payment processing, are
-complete, verified and on `main`. Fraud models and the AI assistant have not started.
+**Current state:** sign-in and the wallet app, the ledger with reliable payment processing, and fraud
+scoring with money insights and the AI assistant are complete and verified. The last of these is not
+committed yet.
+
+## Fraud scoring, money insights and the AI assistant
+
+The goal was to make PayStream AI-assisted without weakening the payment engine. In priority order: a
+working fraud pipeline and a reliable, read-only assistant first, then expense management. Everything
+below runs against the real API and real data; no figure on any page is made up.
+
+### Completed features
+
+| Feature | Delivered |
+|---------|-----------|
+| Synthetic training data (`app/ml/dataset.py`) | A seeded simulation of PayStream users over 180 days, labelled `SYNTHETIC` in its file, its metadata and every page that shows its metrics. Three fraud patterns (account takeover, rapid-fire gift card and gaming runs, mule scams) and legitimate oddities that overlap with them on purpose (big purchases, large first payments to new payees, late nights, new phones, rent, group collections, friends paying someone who just joined, runs of game top-ups), so unusual is not the same as fraud |
+| Leakage-safe features (`app/ml/features.py`) | 20 features computed by one function for training and for live payments, from the history before each payment only: amount, hour, night, payer and payee account age, new payee, new device, counts in the last hour, day and 30 days, time since the last payment, 90-day average and z-score, amount against balance, failed attempts in the last day, distinct payees, how many people paid this payee in a day, the category's share of past spending, and the payee's merchant category. A test rebuilds features with future rows removed and gets the same values |
+| Training pipeline (`app/ml/train.py`) | Load and check columns; split by time (oldest 70% train, next 15% validation, newest 15% test); median imputation with missing-value flags and one-hot category, fitted on training only; fraud oversampled to 20% of the training split only; XGBoost tuned on validation PR-AUC over a small grid; isotonic calibration on validation; an Isolation Forest trained on normal training payments; the anomaly weight chosen on validation; one measurement on test; a versioned bundle (`ml/artifacts/fraud/<date>-<hash>/`, `CURRENT` names the live one) with metadata and metrics. `python -m app.ml.train` (or `--quick`) |
+| Risk scoring (`app/services/risk.py`) | Every outgoing payment is scored after the money is reserved and before the bank sees it. Score 0 to 100 = 100 × (0.9 × calibrated probability + 0.1 × how far the payment sits in the top tenth of anomalies) + 40 points per rule hit, capped. Bands low 0–30, medium 31–60, high 61–80, critical 81–100, and the action for each band, are settings. The rules alone score payments when the model is missing, fails to load or raises, and the mode is recorded on each assessment. The ledger and state machine are unchanged: a held payment stays reserved |
+| Held payments | New status `ON_HOLD` (from `PENDING`; to `PENDING` or `CANCELLED`). verify: the payer confirms with their PIN within 10 minutes, or it is cancelled. hold: it goes through after 30 minutes unless the payer cancels. review: an analyst approves or rejects within 24 hours, or it is cancelled. Cancelling releases the reservation with a `RELEASE` journal. A background job applies the deadlines. The payee sees an ordinary pending payment, no score and no hold steps |
+| Explanations | SHAP values from `shap.TreeExplainer` for the model's part, the rules that fired, and the anomaly percentile, turned into plain sentences; model version and time stored with each assessment. The analyst page shows the calibrated probability, and labels the anomaly percentile as "how unusual, not a probability" |
+| Fraud monitoring page (`/fraud`, admins and fraud analysts) | Payments scored, flagged, held now, decisions; score histogram; daily scored and flagged; the held, flagged and all-scored queues; a case view with reasons, features, status history, the payer's recent payments and the investigation history; approve or reject with a note; the model card with measured metrics, confusion matrix, SHAP importance and the band table. Every count comes from the database |
+| Money insights (`app/services/insights.py`, `/insights`) | Automatic categories: the person's choice for the payment, their rule for the payee, a keyword in the note, then the payee (a shop's category, or "Friends & family"); custom categories; monthly and per-category budgets with a month-end forecast; budget alerts at 80% and 100%, once each per month; income against spending over six months; spending by category; recurring payments (weekly, fortnightly, monthly); unusual spending by category and by payment; the five largest payments |
+| Assistant (`app/assistant/`, `/assistant`) | A LangGraph workflow: guard, intent classification, one of four agents (transactions, analytics, fraud, budget), response writing, response validation. 11 read-only tools. Ollama by default, any OpenAI-compatible server optionally, or no model at all. Streaming answers, saved conversations, data cards with links to the payments, a model picker |
+| Web app | Insights, Assistant and Fraud monitoring pages; the "Security check" status with confirm and cancel on the payment and send pages; a category picker on each payment; a random device id per browser |
+
+### LangGraph workflow
+
+```mermaid
+flowchart LR
+    Q[Question] --> G{guard}
+    G -- blocked --> E[Fixed reply]
+    G --> C{classify}
+    C -- help or unsupported --> E
+    C --> T[transactions agent]
+    C --> A[analytics agent]
+    C --> F[fraud agent]
+    C --> B[budget agent]
+    T & A & F & B --> R[respond]
+    R --> V{validate}
+    V -- every figure found in the tool data --> OK[Model's answer]
+    V -- an unsupported figure --> P[Answer written from the tool data]
+```
+
+- **guard** refuses, without calling a model or a tool: empty or over-long messages, requests to move
+  money or change anything, questions about other people, attempts to override instructions or reveal
+  them, and SQL.
+- **classify** uses rules first (with the month, count, category and payment reference in the question)
+  and asks the model only when the rules find nothing. A short follow-up keeps the previous topic.
+- **agents** may only call their own tools (`AGENT_TOOLS`). The tool choice is the model's only when
+  the model chose the topic; otherwise it is a fixed plan. A refused or malformed call falls back to the
+  plan. Tools take no user or account argument: the `ToolBox` is built for the signed-in user.
+- **respond** gives the model the tool results as data, never as instructions, and streams its tokens.
+  With no model, or when the model fails, the answer is put together from the tools' own sentences.
+- **validate** checks every amount, payment reference and percentage in the draft against the tool
+  data, never against free text such as payment notes, and replaces a draft that fails.
+
+Tools: `get_wallet_balance`, `get_transaction_history`, `get_transaction_status`,
+`get_monthly_expenses`, `get_category_spending`, `compare_monthly_spending`, `get_largest_transactions`,
+`get_failed_transactions`, `get_budget_status`, `get_fraud_alerts`, `generate_spending_summary`. All money
+arithmetic is done by these tools in integer cents.
+
+### Dataset
+
+`ml/data/synthetic_payments.csv.gz`, generated from seed 20261229 (not committed; `python -m
+app.ml.dataset` rebuilds it, and `metadata.json` holds its SHA-256). 54,191 payments, 1,334 labelled fraud
+(2.46%): rapid-fire 588, mule scam 500, account takeover 246. Legitimate oddities: new friend 455, game
+top-ups 322, big first payment to a new payee 267, group collection 220.
+
+| Split | Payments | Fraud | Dates (simulated) |
+|-------|----------|-------|-------------------|
+| Train | 37,933 | 1,048 | Jan 1 to May 9 |
+| Validation | 8,129 | 186 | May 9 to Jun 3 |
+| Test | 8,129 | 100 | Jun 3 to Jun 29 |
+
+### Model
+
+Bundle `2026.12.29-6a1c11f7`: XGBoost (max depth 5, learning rate 0.1, 400 trees; best validation PR-AUC
+0.9902 of the grid) with isotonic calibration (Brier 0.00227 raw, 0.00202 calibrated, on test); Isolation
+Forest with 200 trees; weights 0.9 model, 0.1 anomaly (the validation search preferred 0.0; 0.1 is a
+floor kept so a never-seen pattern still moves the score). Training took 50 seconds.
+
+### Evaluation (measured, test split, synthetic data)
+
+8,129 payments, 100 of them fraud. These numbers describe how well the model separates the simulated
+patterns. They say nothing about real-world fraud, and 100 fraud cases is a small test set.
+
+| Scorer | ROC-AUC | PR-AUC | Precision | Recall | F1 | False positives (rate) |
+|--------|---------|--------|-----------|--------|----|------------------------|
+| XGBoost at its threshold (0.429, best F1 on validation) | 0.9943 | 0.9529 | 0.894 | 0.930 | 0.912 | 11 (0.14%) |
+| Combined score, held at 31 and above | 0.9930 | 0.9437 | 0.740 | 0.940 | 0.828 | 33 (0.41%) |
+| Combined score, 61 and above | | | 0.936 | 0.870 | 0.902 | 6 (0.07%) |
+| Rules alone (the fallback) | | | 0.742 | 0.230 | 0.351 | 8 (0.10%) |
+| Isolation Forest alone | 0.9124 | 0.4635 | | | | |
+
+Confusion matrix, combined score held at 31: 7,996 normal passed, 33 normal held, 6 fraud missed, 94
+fraud held. By band: low 8,002 payments (6 fraud), medium 34 (7), high 1 (0), critical 92 (87). Largest
+mean |SHAP|: new payee 2.14, time since the last payment 2.07, payee account age 2.03, payee category 1.86,
+amount 1.42.
+
+The seeded demo shows the live path: a burst of seven $25 gift card payments from a new device scores
+4, 5, 8, 8, 11, then 62 (high: timed hold) and 92 (critical: analyst review), in `hybrid` mode.
+
+### Database migration `0004_fraud_insights_assistant`
+
+Additive. Applied to the local development database from `0003`, with its data kept (a copy was saved
+first as `paystream.before-fraud-insights.db`).
+
+| Change | Detail |
+|--------|--------|
+| `accounts.created_at`, `accounts.merchant_category` (new) | Account age for the model, backfilled from the owner's sign-up or first payment; the category of merchant accounts |
+| `transactions` (new columns) | `device_id` (a keyed hash of the browser's id), `risk_score`, `risk_band`, `risk_action`, `hold_until`; index on status and hold deadline |
+| `risk_assessments` (new) | One per scored payment: score, band, action, mode, model version, probability, anomaly percentile, rule hits, reasons, features |
+| `fraud_reviews` (new) | The investigation history: holds, payer confirmations and cancellations, analyst decisions, deadlines |
+| `categories`, `category_rules`, `transaction_categories`, `budgets` (new) | Custom categories; per-payee category rules; per-payment overrides; monthly budgets. A new device is one not seen in the payer's earlier payments |
+| `chat_conversations`, `chat_messages` (new) | Assistant history, per user |
+
+Payments made before the migration have no assessment; the check scores payments from then on.
+
+### API endpoints
+
+| Endpoint | Who | Purpose |
+|----------|-----|---------|
+| `POST /api/v1/transactions/{id}/confirm` | payer | Confirm a held payment with the PIN |
+| `POST /api/v1/transactions/{id}/cancel` | payer | Cancel a held payment |
+| `GET /api/v1/fraud/overview?days=` | analyst, admin | Counts, bands, actions, held now, decisions, histogram, daily trend |
+| `GET /api/v1/fraud/alerts?state=held\|flagged\|all` | analyst, admin | The queues |
+| `GET /api/v1/fraud/transactions/{id}` | analyst, admin | One case in full |
+| `POST /api/v1/fraud/transactions/{id}/decision` | analyst, admin | Approve or reject, with a note; audited and rate limited |
+| `GET /api/v1/fraud/reviews` | analyst, admin | Investigation history |
+| `GET /api/v1/fraud/model` | analyst, admin | Model card: settings, data, metrics; or why no model is loaded |
+| `GET /api/v1/insights?month=YYYY-MM` | user | The month's figures, series, budgets, recurring and unusual spending |
+| `GET`, `POST /api/v1/categories`; `DELETE /api/v1/categories/{name}` | user | Categories |
+| `GET`, `PUT /api/v1/transactions/{id}/category` | user | A payment's category, optionally for the payee from now on |
+| `GET`, `PUT /api/v1/budgets`; `DELETE /api/v1/budgets/{id}` | user | Budgets |
+| `GET /api/v1/assistant/models` | user | What can answer, and why not when nothing can |
+| `GET /api/v1/assistant/conversations`; `GET`, `DELETE .../{id}` | user | Conversation history |
+| `POST /api/v1/assistant/chat` | user | A question; Server-Sent Events: conversation, notice, status, tool, card, token, done, error |
+
+### Security controls
+
+- **Read-only by construction.** The assistant's tools only read through the same services the pages
+  use. No tool takes a user or account id, and none can move money, so a convinced model still can't.
+  A test compares balances before and after a conversation.
+- **Isolation.** Tools, conversations, budgets, categories and alerts are scoped to the signed-in user;
+  another user's payment reference, conversation or budget answers "not found" (404), never "forbidden".
+- **Prompt injection.** The guard refuses override attempts before any model sees them; tool results
+  reach the model as data; validation rejects any figure that isn't in the tool data, so text planted in
+  a payment note can't put numbers in an answer (tested with such a note).
+- **Model failures.** An unreachable or failing model gives a clear notice and an answer written from
+  the data. An unknown model id is refused (422).
+- **Fraud data.** Fraud pages and endpoints are for admins and fraud analysts; others get 403 and an
+  audit entry. Payers never see scores; payees never see holds. Decisions are audited and rate limited.
+- **Privacy.** The browser's device id is stored only as a keyed hash. Conversations are kept for their
+  owner, who can delete them; they are not written to logs. The chat endpoint is rate limited.
+
+### Test results
+
+Measured on 2026-12-30 on Windows 11, Python 3.13, Node.js 22.14, SQLite.
+
+| Check | Result |
+|-------|--------|
+| `pytest` (all backend tests) | 167 passed in 150 s |
+| New: `test_risk.py` | 15 passed: bands and actions, the score formula, verify with PIN, payer cancel, payee privacy, deadlines, the timed hold, analyst approve and reject, staff-only access, overview counts, missing and broken model fall back to the rules, model inference, a burst from a new device scoring above café payments |
+| New: `test_ml.py` | 8 passed: leakage guard, feature values, first payments, preprocessing with unknown categories and missing values, reproducible data, oversampling only in training, a small end-to-end training run, SHAP values matching `shap.TreeExplainer` |
+| New: `test_insights.py` | 4 passed: month figures match the dashboard, custom categories and cross-user 404s, budgets with one alert per level and the daily forecast, recurring and unusual spending |
+| New: `test_assistant.py` | 27 passed: tool scoping and figures, refused tools, guard cases, routing of the supported questions, follow-ups, all nine questions answered without a model, validation keeping true drafts and replacing invented amounts and note injections, model failure and unreachable Ollama, the Ollama check reused for 20 seconds, conversation privacy, balances unchanged |
+| `ruff check`, `ruff format --check` | Clean |
+| Web app: `tsc`, `vitest`, `vite build` | No type errors; 41 tests passed (new: streamed replies split across network chunks, the device id, held statuses); build succeeds |
+
+Checked by hand in the browser, signed in as the demo users: Insights (charts, budgets, regular
+payments, unusual spending, phone width); the assistant without a model (budget question, suspicious
+payments, conversation list, phone width); Fraud monitoring as the analyst (tiles, charts, queue, the
+critical case, model card); Bob's held payment with its cancel button; a regular user sent away from
+`/fraud`.
+
+This check found and fixed: the fraud page asked staff-only endpoints before redirecting a regular
+user (two 403s and audit entries); conversation times without a time zone shown 5½ hours off; the
+month-end forecast changing by the second, so Insights and the assistant could disagree by a cent; a
+5-second wait on every question while Ollama wasn't running; the model loading on the first payment
+instead of at startup; the budget line breaking into narrow columns; feature-importance bars squeezed by
+long names; a long conversation title widening the list; "0 seconds after the previous payment"; the
+"held now" note leaving out timed holds; the Docker image not including the trained model.
+
+### Known limitations
+
+- **The metrics are synthetic.** They measure the simulated patterns; the test set has 100 fraud cases.
+- **Train and live data differ in one feature.** Live `failed_24h` doesn't count payments refused for
+  insufficient funds before they were created; the simulation counts all failed attempts.
+- **Hours and months are UTC** in features, insights and the assistant's dates.
+- **A model's streamed draft shows before validation.** The checked answer replaces it when the reply
+  ends, and the page marks a replaced draft.
+- **Small local models can be slow on a CPU**, and the first answer waits for Ollama to load the model.
+- **Docker with Ollama is untested here** (no Docker on this machine). Containers reach Ollama on the host
+  through `host.docker.internal`.
+- **No forecasting beyond a straight line** for budgets; spending forecasts were a stretch goal.
+
+### Remaining tasks
+
+- Try the assistant with `qwen2.5:3b` through Ollama on this machine (installed; the model was
+  downloading when this was written).
+- Run the Oracle test job and the Docker stack on a machine with Docker.
 
 ## Ledger and reliable payment processing
 
@@ -363,17 +562,12 @@ PowerShell API examples were run as written.
 
 A proposal based on the full specification, to be confirmed before each part starts.
 
-**Fraud models, money insights and merchants**
-- Fraud pipeline: synthetic, clearly labelled training data; leakage-safe features; Isolation Forest and
-  XGBoost with the rules as a fallback; a 0 to 100 risk score with configurable actions; SHAP
-  explanations; fraud monitoring dashboard with review actions. Metrics reported only as measured.
-- Expense categories, budgets and alerts, spending analytics.
+**Payments and merchants**
 - Merchant sandbox: test API keys, payment intents, hosted checkout, signed webhooks with retries.
 - Partial refunds, payment requests, scheduled and recurring payments, transaction limits.
 
-**AI assistant and operations**
-- LangGraph financial assistant on Ollama (optional OpenAI-compatible API) with read-only, user-scoped
-  tools, deterministic arithmetic, streaming, history and prompt-injection defences.
+**Operations**
 - Email verification, password reset, optional TOTP, device management.
 - Prometheus, Grafana and OpenTelemetry; Locust load tests with measured results.
 - GitHub Actions, architecture and sequence diagrams, screenshots.
+- An optional Ollama service in Docker Compose.

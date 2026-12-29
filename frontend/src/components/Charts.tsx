@@ -17,10 +17,10 @@ const monthLong = (ym: string) =>
 const dayLabel = (d: string) =>
   new Date(`${d}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
-const axis = { stroke: "var(--chart-axis)", tick: { fill: "var(--muted)", fontSize: 12 }, tickLine: false };
+export const axis = { stroke: "var(--chart-axis)", tick: { fill: "var(--muted)", fontSize: 12 }, tickLine: false };
 
 /** Round axis ticks in whole dollars (0, 5K, 10K, 15K), at most five of them. */
-function niceTicks(maxCents: number): number[] {
+export function niceTicks(maxCents: number): number[] {
   const max = Math.max(maxCents, 100);
   const raw = max / 4;
   const power = 10 ** Math.floor(Math.log10(raw));
@@ -30,7 +30,7 @@ function niceTicks(maxCents: number): number[] {
   return ticks;
 }
 
-function ChartCard({
+export function ChartCard({
   title,
   description,
   legend,
@@ -77,7 +77,7 @@ function ChartCard({
   );
 }
 
-function Swatch({ color, label }: { color: string; label: string }) {
+export function Swatch({ color, label }: { color: string; label: string }) {
   return (
     <span className="inline-flex items-center gap-1.5">
       <span className="size-2.5 rounded-[3px]" style={{ background: color }} aria-hidden />
@@ -92,14 +92,14 @@ interface TipRow {
   color: string;
 }
 
-function TooltipBox({ title, rows }: { title: string; rows: TipRow[] }) {
+export function TooltipBox({ title, rows, format = formatCents }: { title: string; rows: TipRow[]; format?: (value: number) => string }) {
   return (
     <div className="rounded-lg border border-line bg-surface px-3 py-2 text-[13px] shadow-[0_10px_30px_-12px_rgba(20,14,40,0.4)]">
       <p className="mb-1 text-muted">{title}</p>
       {rows.map((row) => (
         <p key={row.label} className="flex items-center gap-2">
           <span className="h-0.5 w-3 rounded-full" style={{ background: row.color }} aria-hidden />
-          <span className="tabular font-semibold">{formatCents(row.value)}</span>
+          <span className="tabular font-semibold">{format(row.value)}</span>
           <span className="text-muted">{row.label}</span>
         </p>
       ))}
@@ -107,7 +107,7 @@ function TooltipBox({ title, rows }: { title: string; rows: TipRow[] }) {
   );
 }
 
-const tableClass = "w-full text-sm [&_td]:py-1.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-medium [&_th]:text-muted";
+export const tableClass = "w-full text-sm [&_td]:py-1.5 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-medium [&_th]:text-muted";
 
 export function CashFlowChart({ months }: { months: Summary["months"] }) {
   const data = months.map((m) => ({ ...m, label: monthLabel(m.month) }));

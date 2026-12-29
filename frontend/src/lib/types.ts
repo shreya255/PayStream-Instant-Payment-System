@@ -1,4 +1,4 @@
-export type Role = "user" | "admin";
+export type Role = "user" | "admin" | "fraud_analyst";
 export type Theme = "system" | "light" | "dark";
 export type TxnStatus =
   | "INITIATED"
@@ -6,6 +6,7 @@ export type TxnStatus =
   | "PENDING"
   | "PROCESSING"
   | "UNKNOWN"
+  | "ON_HOLD"
   | "COMPLETED"
   | "FAILED"
   | "REVERSED"
@@ -63,7 +64,15 @@ export interface Txn {
   needs_review?: boolean | null;
   reconcile_attempts?: number | null;
   next_check_at?: string | null;
+  // The fraud check, for the payer and staff. The score is for staff only.
+  risk_band?: RiskBand | null;
+  risk_action?: RiskAction | null;
+  hold_until?: string | null;
+  risk_score?: number | null;
 }
+
+export type RiskBand = "low" | "medium" | "high" | "critical";
+export type RiskAction = "approve" | "verify" | "hold" | "review";
 
 export interface TimelineEntry {
   status: TxnStatus;
@@ -237,4 +246,232 @@ export interface SystemStatus {
   dead_letters_open: number;
   reconciliation: Record<string, number>;
   jobs: Record<string, { last: { outcome: string; at: string; seconds: number } | null; failures_today: number; every_seconds: number }>;
+}
+
+// --- money insights ---------------------------------------------------------------
+
+export interface CategoryTotal {
+  category: string;
+  cents: number;
+  count: number;
+}
+
+export interface InsightRow {
+  id: number;
+  reference: string;
+  date: string;
+  direction: "in" | "out";
+  amount_cents: number;
+  counterparty: string;
+  status: TxnStatus;
+  category: string;
+  description: string | null;
+}
+
+export interface Budget {
+  id: number;
+  category: string;
+  label: string;
+  budget_cents: number;
+  spent_cents: number;
+  remaining_cents: number;
+  used_percent: number;
+  state: "ok" | "warning" | "over";
+  projected_cents: number;
+}
+
+export interface Recurring {
+  payee: string;
+  handle: string | null;
+  category: string;
+  typical_cents: number;
+  count: number;
+  cadence: "weekly" | "fortnightly" | "monthly";
+  last_at: string;
+  next_expected_at: string;
+}
+
+export interface Unusual {
+  kind: "category" | "payment";
+  text: string;
+  cents: number;
+  usual_cents: number;
+  category?: string;
+  reference?: string;
+  transaction_id?: number;
+}
+
+export interface Insights {
+  month: string;
+  label: string;
+  spent_cents: number;
+  income_cents: number;
+  demo_funds_cents: number;
+  payments_out: number;
+  failed_out: number;
+  categories: CategoryTotal[];
+  largest: InsightRow[];
+  series: { month: string; label: string; spent_cents: number; income_cents: number; categories: Record<string, number> }[];
+  budgets: Budget[];
+  recurring: Recurring[];
+  unusual: Unusual[];
+}
+
+export interface Categories {
+  categories: string[];
+  custom: string[];
+}
+
+// --- fraud monitoring ---------------------------------------------------------------
+
+export interface RiskReason {
+  feature: string;
+  text: string;
+  impact: number;
+  source: "model" | "rule" | "anomaly";
+}
+
+export interface Assessment {
+  score: number;
+  band: RiskBand;
+  action: RiskAction;
+  mode: "hybrid" | "rules_only";
+  model_version: string | null;
+  probability: number | null;
+  anomaly_percentile: number | null;
+  rule_hits: string[];
+  reasons: RiskReason[];
+  created_at: string;
+  features?: Record<string, number | string | null>;
+}
+
+export interface FraudAlert {
+  transaction: Txn;
+  assessment: Assessment;
+  hold_until: string | null;
+}
+
+export interface FraudOverview {
+  window_days: number;
+  monitored: number;
+  flagged: number;
+  flagged_share: number;
+  by_band: Record<RiskBand, number>;
+  by_action: Record<string, number>;
+  by_mode: Record<string, number>;
+  held_now: Record<"verify" | "hold" | "review", number>;
+  decisions: Record<string, number>;
+  score_histogram: { from: number; to: number; count: number }[];
+  trend: { date: string; monitored: number; flagged: number }[];
+  model_version: string | null;
+}
+
+export interface FraudReviewEntry {
+  transaction_id?: number;
+  reference?: string;
+  amount_cents?: number;
+  decision: string;
+  actor: string;
+  actor_name: string | null;
+  note: string | null;
+  at: string;
+}
+
+export interface FraudCase {
+  transaction: Txn;
+  assessment: Assessment | null;
+  hold_until: string | null;
+  reviews: FraudReviewEntry[];
+  timeline: TimelineEntry[];
+  payer_since: string | null;
+  payer_recent: Txn[];
+}
+
+export interface BinaryMetrics {
+  precision: number;
+  recall: number;
+  f1: number;
+  false_positive_rate: number;
+  confusion_matrix: { tn: number; fp: number; fn: number; tp: number };
+}
+
+export interface ModelCard {
+  loaded: boolean;
+  mode: "hybrid" | "rules_only";
+  reason?: string;
+  bands: Record<RiskBand, [number, number]>;
+  actions: Record<RiskBand, RiskAction>;
+  rule_points: number;
+  screening_enabled: boolean;
+  assessments_total: number;
+  version?: string;
+  created_at?: string;
+  synthetic_data?: boolean;
+  dataset?: { rows: number; fraud_share: number; generator_seed?: number; sha256?: string };
+  splits?: Record<string, { rows: number; fraud: number; from: string; to: string }>;
+  classifier?: { type: string; params: Record<string, number> | null };
+  calibration?: string;
+  anomaly_model?: { type: string; n_estimators: number };
+  weights?: { model: number; anomaly: number };
+  features?: string[];
+  metrics?: {
+    note?: string;
+    test_rows: number;
+    test_fraud: number;
+    classifier: BinaryMetrics & { roc_auc: number; pr_auc: number; threshold: number };
+    isolation_forest: { roc_auc: number; pr_auc: number; note?: string };
+    rules_only: BinaryMetrics;
+    hybrid_score: {
+      roc_auc: number;
+      pr_auc: number;
+      flag_at_31_medium_or_above: BinaryMetrics;
+      flag_at_61_high_or_above: BinaryMetrics;
+      bands: Record<RiskBand, { payments: number; fraud: number; fraud_rate: number }>;
+    };
+    feature_importance: { method: string; mean_abs_shap: Record<string, number> };
+  };
+}
+
+// --- the assistant ------------------------------------------------------------------
+
+export type AssistantCard =
+  | { type: "balance"; available_cents: number; held_cents: number }
+  | { type: "stat" | "compare"; title: string; items: { label: string; cents: number }[] }
+  | { type: "summary"; title: string; items: { label: string; cents: number }[]; categories: { category: string; cents: number }[] }
+  | { type: "categories"; title: string; items: { category: string; cents: number }[] }
+  | { type: "transactions"; title: string; rows: { id: number; reference: string; date: string; direction: "in" | "out"; amount_cents: number; counterparty: string; status: TxnStatus }[] }
+  | { type: "budgets"; items: Budget[] };
+
+export interface ChatMessage {
+  id: number | string;
+  role: "user" | "assistant";
+  content: string;
+  cards: AssistantCard[];
+  model: string | null;
+  corrected: boolean;
+  notice: string | null;
+  tools: string[];
+  created_at?: string;
+}
+
+export interface Conversation {
+  id: number;
+  title: string;
+  updated_at: string;
+  messages: number;
+}
+
+export interface ConversationDetail {
+  id: number;
+  title: string;
+  updated_at: string;
+  messages: ChatMessage[];
+}
+
+export interface ModelList {
+  provider: string;
+  default: string | null;
+  available: boolean;
+  problem: string | null;
+  models: { id: string; provider: string; name: string }[];
 }

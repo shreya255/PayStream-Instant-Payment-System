@@ -19,6 +19,9 @@ const Beneficiaries = lazy(() => import("./pages/Beneficiaries"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Admin = lazy(() => import("./pages/Admin"));
 const Notifications = lazy(() => import("./pages/Notifications"));
+const Insights = lazy(() => import("./pages/Insights"));
+const Assistant = lazy(() => import("./pages/Assistant"));
+const Fraud = lazy(() => import("./pages/Fraud"));
 
 function PageFallback() {
   return (
@@ -62,6 +65,9 @@ export function App() {
           ["/beneficiaries", <Beneficiaries />],
           ["/notifications", <Notifications />],
           ["/settings", <Settings />],
+          ["/insights", <Insights />],
+          ["/assistant", <Assistant />],
+          ["/fraud", <Fraud />],
           ["/admin", <Admin />],
         ].map(([path, page]) => (
           <Route key={path as string} path={path as string} element={<Suspense fallback={<PageFallback />}>{page}</Suspense>} />

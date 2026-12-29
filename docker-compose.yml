@@ -26,11 +26,23 @@ x-app-env: &app-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   SMTP_HOST: ${SMTP_HOST:-}
   LOG_FORMAT: json
+  # The assistant's language model. Ollama runs on your computer, outside Docker
+  # (install it and run: ollama pull qwen2.5:3b). Without it, the assistant answers
+  # straight from your data. LLM_PROVIDER=openai uses OPENAI_BASE_URL instead.
+  LLM_PROVIDER: ${LLM_PROVIDER:-ollama}
+  OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+  LLM_MODEL: ${LLM_MODEL:-qwen2.5:3b}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_MODELS: ${OPENAI_MODELS:-}
 
 x-app: &app
   build: .
   environment: *app-env
   restart: unless-stopped
+  # Lets containers reach Ollama on the host on Linux too (Docker Desktop has it built in).
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
 
 services:
   oracle:
