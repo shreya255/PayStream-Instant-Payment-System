@@ -160,7 +160,7 @@ export default function Beneficiaries() {
           <ul>
             {list.data.map((b) => (
               <li key={b.id} className="flex flex-wrap items-center gap-3 rounded-xl px-3 py-3 hover:bg-surface-2">
-                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-flow-soft text-sm font-semibold text-flow" aria-hidden>
+                <span className="grid size-10 shrink-0 place-items-center rounded-[13px] bg-flow-soft text-sm font-semibold text-flow" aria-hidden>
                   {initials(b.nickname)}
                 </span>
                 <span className="min-w-0 flex-1">
@@ -194,7 +194,7 @@ export default function Beneficiaries() {
           <h2 className="mb-3 font-semibold">Recently paid</h2>
           <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {unsaved.map((p) => (
-              <li key={p.handle} className="flex items-center gap-3 rounded-xl border border-line bg-surface p-3">
+              <li key={p.handle} className="flex items-center gap-3 lit relative rounded-2xl border border-line-strong bg-surface-2 p-3">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{p.display_name}</span>
                   <span className="block truncate text-[13px] text-muted">

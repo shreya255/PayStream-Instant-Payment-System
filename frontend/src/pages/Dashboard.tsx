@@ -1,41 +1,79 @@
-import { ArrowLeftRight, Inbox, KeyRound, Plus, QrCode, ScanLine, Send } from "lucide-react";
-import { useState } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "framer-motion";
+import { KeyRound } from "lucide-react";
+import { type ReactNode, useState } from "react";
 import { Link } from "react-router";
 import { CashFlowChart, SpendingTrendChart } from "@/components/Charts";
-import { EmptyState, ErrorState } from "@/components/States";
+import { FeedTile, GoalsTile, HealthTile, InsightsTile, RecentTile, SecurityTile, SpendingTile, TileHead, WalletTile } from "@/components/dashboard/tiles";
+import { ErrorState } from "@/components/States";
 import { TopUpDialog } from "@/components/TopUpDialog";
-import { TxnRow } from "@/components/TxnRow";
 import { Button } from "@/components/ui/button";
-import { Panel, Skeleton } from "@/components/ui/misc";
+import { Skeleton } from "@/components/ui/misc";
+import { BalanceChart, RangeTabs } from "@/components/viz/BalanceChart";
+import { ActivityHeatmap, MoneyFlow } from "@/components/viz/shapes";
 import { useMe } from "@/lib/auth";
-import { formatCents } from "@/lib/money";
-import { useSummary } from "@/lib/queries";
+import { useActivity, useInsights, useSummary } from "@/lib/queries";
+import { cn } from "@/lib/utils";
+
+type View = "overview" | "flow" | "activity";
+type TileId = "wallet" | "history" | "insights" | "spending" | "health" | "recent" | "goals" | "security" | "feed" | "heat" | "flow" | "cash" | "daily";
+
+/** Each view arranges the same tiles differently, so a tile in both glides to its new place. */
+const VIEWS: Record<View, [TileId, string][]> = {
+  overview: [
+    ["wallet", "lg:col-span-5"],
+    ["history", "lg:col-span-7"],
+    ["insights", "lg:col-span-4"],
+    ["spending", "lg:col-span-5"],
+    ["health", "lg:col-span-3"],
+    ["recent", "lg:col-span-7 lg:row-span-2"],
+    ["goals", "lg:col-span-5"],
+    ["security", "lg:col-span-5"],
+  ],
+  flow: [
+    ["flow", "lg:col-span-12"],
+    ["spending", "lg:col-span-5"],
+    ["cash", "lg:col-span-7"],
+    ["daily", "lg:col-span-8"],
+    ["insights", "lg:col-span-4"],
+  ],
+  activity: [
+    ["feed", "lg:col-span-4 lg:row-span-2"],
+    ["heat", "lg:col-span-8"],
+    ["recent", "lg:col-span-8"],
+    ["security", "lg:col-span-5"],
+    ["goals", "lg:col-span-7"],
+  ],
+};
+const VIEW_NAMES = [
+  ["overview", "Overview"],
+  ["flow", "Money flow"],
+  ["activity", "Activity"],
+] as const;
+/** These draw their own panel. */
+const BARE = new Set<TileId>(["cash", "daily"]);
 
 function greeting() {
   const hour = new Date().getHours();
   return hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-function Stat({ label, value, note }: { label: string; value: string; note?: string }) {
+function FlowTile() {
+  const query = useInsights("");
   return (
-    <div className="px-5 py-4">
-      <p className="text-[13px] text-muted">{label}</p>
-      <p className="mt-0.5 text-xl font-semibold tracking-[-0.01em]">{value}</p>
-      {note && <p className="text-[13px] text-muted">{note}</p>}
-    </div>
+    <>
+      <TileHead title={query.data ? `Where ${query.data.label}'s money went` : "Money flow"} />
+      {query.isPending ? <Skeleton className="h-64" /> : query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> : <MoneyFlow data={query.data} />}
+    </>
   );
 }
 
-function DashboardSkeleton() {
+function HeatTile() {
+  const query = useActivity();
   return (
-    <div className="grid gap-6" role="status" aria-label="Loading your dashboard">
-      <Skeleton className="h-44 rounded-card" />
-      <Skeleton className="h-24 rounded-card" />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Skeleton className="h-80 rounded-card" />
-        <Skeleton className="h-80 rounded-card" />
-      </div>
-    </div>
+    <>
+      <TileHead title="Payments, day by day" />
+      {query.isPending ? <Skeleton className="h-52" /> : query.isError ? <ErrorState error={query.error} onRetry={() => query.refetch()} /> : <ActivityHeatmap days={query.data} />}
+    </>
   );
 }
 
@@ -43,120 +81,77 @@ export default function Dashboard() {
   const me = useMe();
   const summary = useSummary();
   const [topUpOpen, setTopUpOpen] = useState(false);
+  const [view, setView] = useState<View>("overview");
 
-  if (summary.isPending) return <DashboardSkeleton />;
+  if (summary.isPending)
+    return (
+      <div className="grid gap-4 lg:grid-cols-12" role="status" aria-label="Loading your dashboard">
+        <Skeleton className="h-12 rounded-card lg:col-span-12" />
+        <Skeleton className="h-[420px] rounded-card lg:col-span-5" />
+        <Skeleton className="h-[420px] rounded-card lg:col-span-7" />
+        <Skeleton className="h-72 rounded-card lg:col-span-4" />
+        <Skeleton className="h-72 rounded-card lg:col-span-5" />
+        <Skeleton className="h-72 rounded-card lg:col-span-3" />
+      </div>
+    );
   if (summary.isError) return <ErrorState error={summary.error} onRetry={() => summary.refetch()} />;
   const s = summary.data;
   const firstName = me.full_name.replace(/\(.*?\)/, "").trim().split(" ")[0];
 
+  const tiles: Record<TileId, ReactNode> = {
+    wallet: <WalletTile summary={s} onTopUp={() => setTopUpOpen(true)} />,
+    history: <BalanceChart />,
+    insights: <InsightsTile />,
+    spending: <SpendingTile />,
+    health: <HealthTile />,
+    recent: <RecentTile summary={s} onTopUp={() => setTopUpOpen(true)} />,
+    goals: <GoalsTile />,
+    security: <SecurityTile />,
+    feed: <FeedTile />,
+    heat: <HeatTile />,
+    flow: <FlowTile />,
+    cash: <CashFlowChart months={s.months} />,
+    daily: <SpendingTrendChart days={s.days} />,
+  };
+
   return (
-    <div className="grid gap-6">
+    <div className="grid gap-5">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <h1 className="text-[clamp(1.9rem,3.6vw,2.6rem)] leading-[1.05] font-semibold tracking-[-0.03em]">
+          {greeting()}, {firstName}
+        </h1>
+        <RangeTabs id="view" label="Dashboard view" value={view} options={VIEW_NAMES} onChange={setView} />
+      </header>
       {!me.has_pin && (
         <div className="flex flex-wrap items-center gap-3 rounded-card border border-wait-mark/40 bg-wait-soft px-4 py-3">
           <KeyRound className="size-5 text-wait" aria-hidden />
           <p className="flex-1 text-[15px]">
-            <span className="font-medium">Set a transaction PIN to send money.</span>{" "}
-            <span className="text-muted">You'll confirm every payment with it.</span>
+            <span className="font-medium">Set a transaction PIN to send money.</span> <span className="text-muted">You'll confirm every payment with it.</span>
           </p>
           <Button asChild size="sm" variant="secondary">
             <Link to="/settings#pin">Set PIN</Link>
           </Button>
         </div>
       )}
-
-      <Panel className="p-6 sm:p-8">
-        <p className="text-muted">
-          {greeting()}, {firstName}
-        </p>
-        <div className="mt-4 flex flex-wrap items-end justify-between gap-6">
-          <div>
-            <p className="text-sm text-muted">Available balance</p>
-            <p className="text-[clamp(2.6rem,6vw,3.6rem)] leading-none font-semibold tracking-[-0.035em]">
-              {formatCents(s.balance_cents)}
-            </p>
-            {s.held_cents > 0 && (
-              <p className="mt-2 text-sm text-wait">
-                {formatCents(s.held_cents)} held while the bank confirms{" "}
-                <Link to="/transactions?status=UNKNOWN" className="underline underline-offset-2">
-                  See which
-                </Link>
-              </p>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <Button asChild size="lg">
-              <Link to="/send">
-                <Send /> Send
-              </Link>
-            </Button>
-            <Button asChild size="lg" variant="secondary">
-              <Link to="/receive">
-                <QrCode /> Receive
-              </Link>
-            </Button>
-            <Button asChild size="lg" variant="secondary">
-              <Link to="/scan">
-                <ScanLine /> Scan and pay
-              </Link>
-            </Button>
-            <Button size="lg" variant="secondary" onClick={() => setTopUpOpen(true)}>
-              <Plus /> Add demo funds
-            </Button>
-            <Button asChild size="lg" variant="secondary">
-              <Link to="/transactions">
-                <ArrowLeftRight /> Transactions
-              </Link>
-            </Button>
-          </div>
-        </div>
-      </Panel>
-
-      <Panel className="grid grid-cols-2 divide-line max-md:[&>*:nth-child(-n+2)]:border-b max-md:[&>*:nth-child(odd)]:border-r md:grid-cols-4 md:divide-x">
-        <Stat label="Money in" value={formatCents(s.received_cents)} note={s.topped_up_cents ? `plus ${formatCents(s.topped_up_cents)} demo funds` : "from other people"} />
-        <Stat label="Money out" value={formatCents(s.sent_cents)} note="all time" />
-        <Stat label="Spent this month" value={formatCents(s.month_spent_cents)} note={new Date().toLocaleDateString(undefined, { month: "long" })} />
-        <Stat
-          label="Payments sent"
-          value={`${s.completed_count} completed`}
-          note={[s.failed_count && `${s.failed_count} failed`, s.in_progress_count && `${s.in_progress_count} awaiting bank`].filter(Boolean).join(", ") || "none failed"}
-        />
-      </Panel>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <CashFlowChart months={s.months} />
-        <SpendingTrendChart days={s.days} />
-      </div>
-
-      <Panel className="p-2 sm:p-3">
-        <div className="flex items-center justify-between px-3 pt-2 pb-1">
-          <h2 className="font-semibold">Recent activity</h2>
-          <Button asChild variant="quiet" size="sm">
-            <Link to="/transactions">
-              <ArrowLeftRight /> All transactions
-            </Link>
-          </Button>
-        </div>
-        {s.recent.length ? (
-          <ul>
-            {s.recent.map((txn) => (
-              <TxnRow key={txn.id} txn={txn} />
+      <LayoutGroup>
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+          <AnimatePresence mode="popLayout" initial>
+            {VIEWS[view].map(([id, span], i) => (
+              <motion.div
+                key={id}
+                layout="position"
+                initial={{ opacity: 0, y: 28 }}
+                animate={{ opacity: 1, y: 0, transition: { delay: 0.05 * i, duration: 0.6, ease: [0.16, 1, 0.3, 1] } }}
+                exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.16 } }}
+                transition={{ layout: { type: "spring", stiffness: 210, damping: 28 } }}
+                className={cn("min-w-0", span, BARE.has(id) ? "*:h-full" : "plate lit rounded-[22px] p-5", id === "wallet" && "bg-none! bg-transparent! border-transparent! p-0! shadow-none!")}
+              >
+                {tiles[id]}
+              </motion.div>
             ))}
-          </ul>
-        ) : (
-          <EmptyState
-            icon={Inbox}
-            title="No payments yet"
-            action={
-              <Button onClick={() => setTopUpOpen(true)}>
-                <Plus /> Add demo funds
-              </Button>
-            }
-          >
-            Add some demo funds, then send your first payment by handle or QR code.
-          </EmptyState>
-        )}
-      </Panel>
-
+          </AnimatePresence>
+        </div>
+      </LayoutGroup>
       <TopUpDialog open={topUpOpen} onOpenChange={setTopUpOpen} />
     </div>
   );

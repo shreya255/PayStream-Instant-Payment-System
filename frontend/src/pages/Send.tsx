@@ -1,10 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
 import { ArrowLeft, BookmarkPlus, Download, KeyRound, ScanLine, Search, Store } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { HeldPayment } from "@/components/HeldPayment";
-import { PinDialog } from "@/components/PinDialog";
+import { AnimatedNumber } from "@/components/fx/AnimatedNumber";
+import { Processing, ResultMark, StepRail } from "@/components/PaymentStage";
+import { PinForm } from "@/components/PinDialog";
 import { SettlementTrack } from "@/components/SettlementTrack";
 import { PageHeader } from "@/components/States";
 import { HELD_STATUSES, statusExplainer } from "@/components/Status";
@@ -20,20 +23,21 @@ import { keys, useBeneficiaries, useInvalidateMoney, useRecentPayees, useTransac
 import type { Recipient, Txn } from "@/lib/types";
 import { cn, newKey } from "@/lib/utils";
 
-type Step = "recipient" | "amount" | "review" | "done";
+type Step = "recipient" | "amount" | "review" | "pin" | "done";
+const STEP_AT: Record<Step, number> = { recipient: 0, amount: 1, review: 2, pin: 3, done: 5 };
 
 function RecipientCard({ recipient, onChange }: { recipient: Recipient; onChange?: () => void }) {
   const merchant = recipient.kind === "MERCHANT";
   return (
-    <div className="flex items-center gap-3 rounded-xl bg-surface-2 p-3">
-      <span className="grid size-11 shrink-0 place-items-center rounded-full bg-ink font-semibold text-paper" aria-hidden>
+    <div className="flex items-center gap-3 rounded-2xl border border-line-strong bg-surface-2 p-3">
+      <span className="grid size-12 shrink-0 place-items-center rounded-[14px] border border-flow/40 bg-flow-soft font-semibold text-amber" aria-hidden>
         {merchant ? <Store className="size-5" /> : initials(recipient.display_name)}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{recipient.display_name}</span>
         <span className="flex items-center gap-2 text-[13px] text-muted">
           @{recipient.handle}
-          {merchant && <span className="rounded bg-flow-soft px-1.5 text-[12px] text-flow">Business</span>}
+          {merchant && <span className="rounded bg-flow-soft px-1.5 text-[13px] text-flow">Business</span>}
         </span>
       </span>
       {onChange && (
@@ -137,9 +141,9 @@ function PayeeList({ title, items, onPick, busy }: { title: string; items: { han
               type="button"
               onClick={() => onPick(item.handle)}
               disabled={busy !== null}
-              className="flex w-full items-center gap-3 rounded-xl border border-line bg-surface p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-2 disabled:opacity-60"
+              className="flex w-full items-center gap-3 lit relative rounded-2xl border border-line-strong bg-surface-2 p-3 text-left transition-[border-color,transform] hover:border-flow/60 active:scale-[.985] disabled:opacity-60"
             >
-              <span className="grid size-9 shrink-0 place-items-center rounded-full bg-flow-soft text-sm font-semibold text-flow" aria-hidden>
+              <span className="grid size-9 shrink-0 place-items-center rounded-[12px] bg-flow-soft text-sm font-semibold text-flow" aria-hidden>
                 {initials(item.name)}
               </span>
               <span className="min-w-0">
@@ -155,6 +159,7 @@ function PayeeList({ title, items, onPick, busy }: { title: string; items: { han
 }
 
 function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
+  const wallet = useWallet();
   const live = useTransaction(initial.id);
   const txn = live.data ?? initial;
   const beneficiaries = useBeneficiaries();
@@ -190,11 +195,15 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
   return (
     <div className="grid gap-6">
       <div className="text-center">
-        <p className="text-muted">{heading[txn.status]}</p>
-        <p className="mt-1 text-5xl font-semibold tracking-[-0.03em]">{formatCents(txn.amount_cents)}</p>
-        <p className="mt-2 text-muted">
-          to {txn.recipient.name}
-          <span className="block text-sm">@{handle}</span>
+        <ResultMark status={txn.status} />
+        <h2 className="mt-5 text-xl font-semibold" role="status">
+          {heading[txn.status]}
+        </h2>
+        <p className="display mt-1 text-[clamp(2.8rem,9vw,4rem)] leading-none font-semibold">
+          <AnimatedNumber value={txn.amount_cents} from={0} />
+        </p>
+        <p className="mt-3 text-muted">
+          to {txn.recipient.name} <span className="whitespace-nowrap">(@{handle})</span>
         </p>
       </div>
       <SettlementTrack txn={txn} animate />
@@ -207,6 +216,14 @@ function DoneStep({ initial, onAgain }: { initial: Txn; onAgain: () => void }) {
       <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 border-t border-line pt-4 text-[15px]">
         <dt className="text-muted">Reference</dt>
         <dd className="tabular">{txn.reference}</dd>
+        {wallet.data && (
+          <>
+            <dt className="text-muted">Your balance now</dt>
+            <dd className="font-semibold">
+              <AnimatedNumber value={wallet.data.balance_cents} />
+            </dd>
+          </>
+        )}
         {txn.description && (
           <>
             <dt className="text-muted">Description</dt>
@@ -247,7 +264,6 @@ export default function SendMoney() {
   const [amountText, setAmountText] = useState(prefill.current?.amountCents ? centsToInput(prefill.current.amountCents) : "");
   const [note, setNote] = useState(prefill.current?.note ?? "");
   const [amountError, setAmountError] = useState<string | null>(null);
-  const [pinOpen, setPinOpen] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
   const [result, setResult] = useState<Txn | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -289,7 +305,6 @@ export default function SendMoney() {
       }),
     onSuccess: (txn) => {
       setResult(txn);
-      setPinOpen(false);
       setStep("done");
       attempt.current = null;
       void invalidate();
@@ -299,7 +314,7 @@ export default function SendMoney() {
         setPinError(err.message); // wrong PIN, or locked: nothing was charged
         return;
       }
-      setPinOpen(false);
+      setStep("review");
       setReviewError(
         err instanceof ApiError && err.status === 0
           ? "The connection dropped before PayStream answered. Try again: if the first attempt went through, you won't be charged twice."
@@ -333,19 +348,24 @@ export default function SendMoney() {
     setReviewError(null);
   };
 
-  const back = step === "amount" ? () => setStep("recipient") : step === "review" ? () => setStep("amount") : undefined;
+  const back = pay.isPending ? undefined : step === "pin" ? () => setStep("review") : step === "amount" ? () => setStep("recipient") : step === "review" ? () => setStep("amount") : undefined;
 
   return (
-    <div className="mx-auto max-w-xl">
+    <div className="mx-auto max-w-2xl">
       <PageHeader title="Send money" description={step === "done" ? undefined : "Pay anyone on PayStream by their handle."} />
-      <Panel className="p-5 sm:p-7">
+      <StepRail at={pay.isPending ? 4 : STEP_AT[step]} />
+      <Panel className="overflow-hidden p-5 sm:p-8">
         {back && (
           <Button variant="quiet" size="sm" className="-ml-2 mb-4" onClick={back}>
             <ArrowLeft /> Back
           </Button>
         )}
 
-        {step === "recipient" && (
+        <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={pay.isPending ? "process" : step} initial={{ opacity: 0, x: 36 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -28, transition: { duration: 0.14 } }} transition={{ type: "spring", stiffness: 260, damping: 28 }}>
+        {pay.isPending && recipient && cents !== null && <Processing from={me.full_name} to={recipient} amount={formatCents(cents)} />}
+
+        {!pay.isPending && step === "recipient" && (
           <RecipientStep
             initial={recipient?.handle ?? ""}
             onPick={(r) => {
@@ -355,7 +375,7 @@ export default function SendMoney() {
           />
         )}
 
-        {step === "amount" && recipient && (
+        {!pay.isPending && step === "amount" && recipient && (
           <form onSubmit={toReview} className="grid gap-5" noValidate>
             <RecipientCard recipient={recipient} onChange={() => setStep("recipient")} />
             <Field
@@ -365,13 +385,13 @@ export default function SendMoney() {
             >
               {(a) => (
                 <div className="relative">
-                  <span className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-2xl text-muted">$</span>
+                  <span className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-4xl text-muted">$</span>
                   <Input
                     {...a}
                     autoFocus
                     inputMode="decimal"
                     placeholder="0.00"
-                    className="tabular h-16 pl-9 text-3xl font-semibold"
+                    className="display tabular h-24 rounded-2xl pl-12 text-5xl font-semibold"
                     value={amountText}
                     onChange={(e) => setAmountText(e.target.value)}
                   />
@@ -387,11 +407,11 @@ export default function SendMoney() {
           </form>
         )}
 
-        {step === "review" && recipient && cents !== null && (
+        {!pay.isPending && step === "review" && recipient && cents !== null && (
           <div className="grid gap-5">
             <div className="text-center">
               <p className="text-muted">You're sending</p>
-              <p className="mt-1 text-5xl font-semibold tracking-[-0.03em]">{formatCents(cents)}</p>
+              <p className="display mt-1 text-[clamp(2.8rem,9vw,4rem)] leading-none font-semibold">{formatCents(cents)}</p>
             </div>
             <RecipientCard recipient={recipient} />
             <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-[15px]">
@@ -420,7 +440,10 @@ export default function SendMoney() {
               </p>
             )}
             {me.has_pin ? (
-              <Button size="lg" onClick={() => setPinOpen(true)} disabled={wallet.data ? cents > balance : false}>
+              <Button size="lg" onClick={() => {
+                setPinError(null);
+                setStep("pin");
+              }} disabled={wallet.data ? cents > balance : false}>
                 <KeyRound /> Confirm with PIN
               </Button>
             ) : (
@@ -432,19 +455,24 @@ export default function SendMoney() {
                 </Button>
               </div>
             )}
-            <PinDialog
-              open={pinOpen}
-              onOpenChange={setPinOpen}
-              pending={pay.isPending}
-              error={pinError}
-              description={`To send ${formatCents(cents)} to ${recipient.display_name}.`}
-              confirmLabel={`Send ${formatCents(cents)}`}
-              onSubmit={confirm}
-            />
           </div>
         )}
 
-        {step === "done" && result && <DoneStep initial={result} onAgain={reset} />}
+        {!pay.isPending && step === "pin" && recipient && cents !== null && (
+          <div className="mx-auto grid max-w-md gap-6">
+            <div>
+              <h2 className="text-xl font-semibold">Enter your PIN</h2>
+              <p className="mt-1 text-muted">
+                To send {formatCents(cents)} to {recipient.display_name}.
+              </p>
+            </div>
+            <PinForm pending={false} error={pinError} confirmLabel={`Send ${formatCents(cents)}`} onSubmit={confirm} />
+          </div>
+        )}
+
+        {!pay.isPending && step === "done" && result && <DoneStep initial={result} onAgain={reset} />}
+        </motion.div>
+        </AnimatePresence>
       </Panel>
       {step === "recipient" && (
         <p className="mt-4 text-center text-sm text-muted">

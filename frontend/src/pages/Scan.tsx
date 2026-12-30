@@ -116,17 +116,17 @@ export default function Scan() {
     <div className="mx-auto max-w-xl">
       <PageHeader title="Scan and pay" description="Scan a PayStream QR code to open a payment. You'll review it before anything is sent." />
       <Panel className="overflow-hidden">
-        <div className="relative aspect-square bg-[#120e1f] sm:aspect-[4/3]">
+        <div className="relative aspect-square bg-void sm:aspect-[4/3]">
           <video ref={videoRef} className={cn("size-full object-cover", !scanning && "invisible")} muted playsInline aria-label="Camera view" />
           {scanning ? (
             <div className="pointer-events-none absolute inset-0 grid place-items-center" aria-hidden>
-              <div className="size-[62%] max-w-72 rounded-3xl border-2 border-white/80 shadow-[0_0_0_9999px_rgba(18,14,31,0.45)]" />
+              <div className="size-[62%] max-w-72 rounded-3xl border-2 border-flow shadow-[0_0_0_9999px_rgba(5,5,5,0.55),0_0_40px_rgb(255_85_0/.5)]" />
             </div>
           ) : (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-6 text-center text-[#ece8f6]">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 p-6 text-center text-ink">
               <CameraOff className="size-8 opacity-70" aria-hidden />
               <p className="max-w-xs text-sm opacity-80">The camera stays off until you start scanning.</p>
-              <Button onClick={start} loading={starting} className="bg-[#a08cf0] text-[#14111d] hover:bg-[#b3a2f4]">
+              <Button onClick={start} loading={starting}>
                 <Camera /> Start camera
               </Button>
             </div>

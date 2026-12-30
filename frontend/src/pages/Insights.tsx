@@ -5,6 +5,8 @@ import { Link } from "react-router";
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
 import { ChartCard, Swatch, TooltipBox, axis, niceTicks, tableClass } from "@/components/Charts";
+import { AnimatedNumber } from "@/components/fx/AnimatedNumber";
+import { MoneyFlow } from "@/components/viz/shapes";
 import { BudgetMeter } from "@/components/BudgetMeter";
 import { EmptyState, ErrorState, PageHeader } from "@/components/States";
 import { Button } from "@/components/ui/button";
@@ -30,12 +32,14 @@ const thisMonth = () => {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
 };
 
-function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
+function Headline({ label, cents, note }: { label: string; cents: number; note?: string }) {
   return (
-    <div className="rounded-card border border-line bg-surface p-5">
+    <div>
       <p className="text-sm text-muted">{label}</p>
-      <p className="mt-1 text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular">{value}</p>
-      {note && <p className="mt-1 text-[13px] text-muted">{note}</p>}
+      <p className="display text-[clamp(1.9rem,3.4vw,2.8rem)] leading-tight font-semibold">
+        <AnimatedNumber value={cents} />
+      </p>
+      {note && <p className="text-[13px] text-muted">{note}</p>}
     </div>
   );
 }
@@ -79,10 +83,10 @@ function CategoryChart({ data }: { data: InsightsData }) {
             content={({ active, payload }) => {
               const row = payload?.[0]?.payload as (typeof rows)[number] | undefined;
               if (!active || !row) return null;
-              return <TooltipBox title={`${row.category}, ${row.count} payment${row.count === 1 ? "" : "s"}`} rows={[{ label: "spent", value: row.cents, color: "var(--chart-in)" }]} />;
+              return <TooltipBox title={`${row.category}, ${row.count} payment${row.count === 1 ? "" : "s"}`} rows={[{ label: "spent", value: row.cents, color: "var(--chart-out)" }]} />;
             }}
           />
-          <Bar dataKey="cents" fill="var(--chart-in)" radius={[0, 4, 4, 0]} maxBarSize={18} />
+          <Bar dataKey="cents" fill="var(--chart-out)" radius={[0, 4, 4, 0]} maxBarSize={18} />
         </BarChart>
       </ResponsiveContainer>
     </ChartCard>
@@ -358,11 +362,13 @@ export default function Insights() {
   return (
     <>
       <PageHeader title="Insights" description="Where your money went, month by month." actions={picker} />
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Tile label={isCurrent ? "Spent so far" : "Spent"} value={formatCents(data.spent_cents)} note={`${data.payments_out} completed payment${data.payments_out === 1 ? "" : "s"}`} />
-        <Tile label="Received from people" value={formatCents(data.income_cents)} note={data.demo_funds_cents ? `Plus ${formatCents(data.demo_funds_cents)} of demo funds` : undefined} />
-        <Tile label="Didn't go through" value={String(data.failed_out)} note="Failed, returned or cancelled payments" />
-      </div>
+      <Panel className="p-5 sm:p-7">
+        <div className="mb-8 flex flex-wrap gap-x-14 gap-y-5">
+          <Headline label={isCurrent ? "Spent so far" : "Spent"} cents={data.spent_cents} note={`${data.payments_out} completed payment${data.payments_out === 1 ? "" : "s"}, ${data.failed_out} that didn't go through`} />
+          <Headline label="Received from people" cents={data.income_cents} note={data.demo_funds_cents ? `Plus ${formatCents(data.demo_funds_cents)} of demo funds` : undefined} />
+        </div>
+        <MoneyFlow key={data.label} data={data} />
+      </Panel>
 
       {data.unusual.length > 0 && (
         <Panel className="mt-4 border-wait-mark/40 bg-wait-soft p-5" aria-labelledby="unusual-heading">

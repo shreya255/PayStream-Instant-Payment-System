@@ -1,15 +1,13 @@
 import { ChevronLeft, ChevronRight, Download, Inbox, SearchX, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { EmptyState, ErrorState, PageHeader } from "@/components/States";
-import { StatusBadge } from "@/components/Status";
-import { TxnAmount, TxnIcon, TxnRow, txnTitle } from "@/components/TxnRow";
+import { TxnRow } from "@/components/TxnRow";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/field";
 import { Panel, Skeleton } from "@/components/ui/misc";
 import { download } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
 import { centsToInput, parseAmount } from "@/lib/money";
 import { useTransactions } from "@/lib/queries";
 import { cn } from "@/lib/utils";
@@ -70,7 +68,6 @@ function AmountFilter({ label, value, onCommit }: { label: string; value: string
 }
 
 export default function Transactions() {
-  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const page = Math.max(1, Number(params.get("page")) || 1);
   const filters = useMemo(() => filterQuery(params), [params]);
@@ -246,53 +243,11 @@ export default function Transactions() {
         ) : (
           data && (
             <>
-              <ul className="p-2 md:hidden">
+              <ul className="p-2 sm:p-3">
                 {data.items.map((txn) => (
                   <TxnRow key={txn.id} txn={txn} />
                 ))}
               </ul>
-              <table className="hidden w-full text-[15px] md:table">
-                <thead className="border-b border-line text-left text-[13px] text-muted">
-                  <tr>
-                    <th scope="col" className="py-3 pl-5 font-medium">Transaction</th>
-                    <th scope="col" className="py-3 font-medium">Date</th>
-                    <th scope="col" className="py-3 font-medium">Reference</th>
-                    <th scope="col" className="py-3 font-medium">Status</th>
-                    <th scope="col" className="py-3 pr-5 text-right font-medium">Amount</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.items.map((txn) => (
-                    <tr
-                      key={txn.id}
-                      onClick={() => navigate(`/transactions/${txn.id}`)}
-                      className="cursor-pointer border-b border-line last:border-0 hover:bg-surface-2"
-                    >
-                      <td className="py-2.5 pl-5">
-                        <div className="flex items-center gap-3">
-                          <TxnIcon txn={txn} />
-                          <div className="min-w-0">
-                            <Link to={`/transactions/${txn.id}`} className="block max-w-[22rem] truncate font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
-                              {txnTitle(txn)}
-                            </Link>
-                            <span className="block max-w-[22rem] truncate text-[13px] text-muted">
-                              {txn.description ?? (txn.counterparty.handle ? `@${txn.counterparty.handle}` : "")}
-                            </span>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="tabular py-2.5 text-muted">{formatDateTime(txn.created_at)}</td>
-                      <td className="tabular py-2.5 text-muted">{txn.reference}</td>
-                      <td className="py-2.5">
-                        <StatusBadge status={txn.status} />
-                      </td>
-                      <td className="py-2.5 pr-5 text-right">
-                        <TxnAmount txn={txn} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-3 text-sm text-muted">
                 <span className="tabular" aria-live="polite">
                   {from}–{to} of {data.total}

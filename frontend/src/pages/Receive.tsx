@@ -15,7 +15,7 @@ function useQrCode(text: string) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    QRCode.toDataURL(text, { width: 640, margin: 2, errorCorrectionLevel: "M", color: { dark: "#2a2147", light: "#ffffff" } })
+    QRCode.toDataURL(text, { width: 640, margin: 2, errorCorrectionLevel: "M", color: { dark: "#0a0a0a", light: "#ffffff" } })
       .then((u) => live && setUrl(u))
       .catch(() => live && setUrl(null));
     return () => {
@@ -67,18 +67,18 @@ export default function Receive() {
     <div>
       <PageHeader title="Receive money" description="Share your handle or QR code. Add an amount to request something specific." />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,420px)_1fr]">
-        <Panel className="flex flex-col items-center p-6 text-center">
-          <div className="w-full max-w-[300px] rounded-2xl border border-line bg-white p-3">
+        <Panel className="flex flex-col items-center overflow-hidden bg-[radial-gradient(420px_circle_at_50%_0%,rgb(255_85_0/.22),transparent)] p-6 text-center">
+          <div className="w-full max-w-[300px] rounded-[24px] bg-white p-3 shadow-[0_0_0_1px_#ff7a00,0_20px_80px_-10px_rgb(255_85_0/.55)]">
             {qr ? (
               <img src={qr} alt={`QR code to pay @${me.handle}${amount ? ` ${formatCents(amount)}` : ""}`} className="aspect-square w-full" />
             ) : (
               <Skeleton className="aspect-square w-full" />
             )}
           </div>
-          <p className="mt-5 text-2xl font-semibold tracking-[-0.02em]">@{me.handle}</p>
+          <p className="mt-5 display text-4xl font-semibold">@{me.handle}</p>
           <p className="text-muted">{me.full_name}</p>
           {amount && (
-            <p className="mt-3 rounded-full bg-flow-soft px-3 py-1 text-sm font-medium">
+            <p className="mt-3 rounded-lg bg-flow-soft px-3 py-1 text-sm font-medium">
               Requesting {formatCents(amount)}
               {note.trim() && ` for ${note.trim()}`}
             </p>

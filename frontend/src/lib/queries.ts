@@ -1,7 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { HELD_STATUSES } from "@/components/Status";
-import type { Beneficiary, Categories, Conversation, FraudOverview, Insights, ModelCard, ModelList, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
+import type { ActivityDay, BalanceHistory, Beneficiary, Categories, Conversation, FraudOverview, Goal, Health, HistoryRange, Insights, ModelCard, ModelList, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
 
 export const keys = {
   wallet: ["wallet"] as const,
@@ -22,6 +22,10 @@ export const keys = {
   conversations: ["conversations"] as const,
   conversation: (id: number) => ["conversation", id] as const,
   models: ["assistant-models"] as const,
+  history: (range: HistoryRange) => ["balance-history", range] as const,
+  activity: ["activity"] as const,
+  health: ["health"] as const,
+  goals: ["goals"] as const,
 };
 
 export const useWallet = () =>
@@ -93,6 +97,20 @@ export const useConversations = () =>
 export const useModels = () =>
   useQuery({ queryKey: keys.models, queryFn: () => api<ModelList>("/api/v1/assistant/models"), staleTime: 60_000 });
 
+export const useBalanceHistory = (range: HistoryRange) =>
+  useQuery({
+    queryKey: keys.history(range),
+    queryFn: () => api<BalanceHistory>(`/api/v1/wallet/history?range=${range}`),
+    placeholderData: (previous) => previous, // the old line stays while the new range loads
+  });
+
+export const useActivity = () =>
+  useQuery({ queryKey: keys.activity, queryFn: () => api<ActivityDay[]>("/api/v1/wallet/activity?weeks=20") });
+
+export const useHealth = () => useQuery({ queryKey: keys.health, queryFn: () => api<Health>("/api/v1/wallet/health") });
+
+export const useGoals = () => useQuery({ queryKey: keys.goals, queryFn: () => api<Goal[]>("/api/v1/goals") });
+
 export const useBeneficiaries = () =>
   useQuery({
     queryKey: keys.beneficiaries,
@@ -108,7 +126,7 @@ export const useRecentPayees = () =>
 /** After money moves, everything that shows a balance or a list is stale. */
 export function invalidateMoney(client: QueryClient) {
   return Promise.all(
-    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"], ["insights"], keys.fraud].map(
+    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"], ["insights"], keys.fraud, ["balance-history"], keys.activity, keys.health, keys.goals].map(
       (queryKey) => client.invalidateQueries({ queryKey }),
     ),
   );

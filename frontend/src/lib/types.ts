@@ -322,6 +322,42 @@ export interface Categories {
   custom: string[];
 }
 
+// --- balance history, health and goals ---------------------------------------------
+
+export type HistoryRange = "1d" | "1w" | "1m" | "3m" | "1y";
+
+export interface BalanceHistory {
+  range: HistoryRange;
+  points: { at: string; balance_cents: number }[];
+  change_cents: number;
+  in_cents: number;
+  out_cents: number;
+}
+
+export interface ActivityDay {
+  date: string;
+  count: number;
+  cents: number;
+}
+
+export interface Health {
+  score: number | null;
+  days: number;
+  parts: { key: string; label: string; weight: number; score: number; detail: string }[];
+}
+
+export interface Goal {
+  id: number;
+  name: string;
+  target_cents: number;
+  target_date: string;
+  saved_cents: number;
+  percent: number;
+  days_left: number;
+  weekly_cents: number;
+  created_at: string;
+}
+
 // --- fraud monitoring ---------------------------------------------------------------
 
 export interface RiskReason {

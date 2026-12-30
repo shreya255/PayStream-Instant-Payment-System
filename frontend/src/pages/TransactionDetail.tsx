@@ -118,13 +118,13 @@ export default function TransactionDetail() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <p className="text-muted">{txnTitle(txn)}</p>
-            <TxnAmount txn={txn} className="mt-1 block text-[44px] leading-none tracking-[-0.03em]" />
+            <TxnAmount txn={txn} className="mt-1 block display text-[clamp(2.8rem,9vw,4rem)] leading-none" />
             <p className="mt-2 text-sm text-muted">{formatDateTime(txn.created_at)}</p>
           </div>
           <StatusBadge status={txn.status} className="text-sm" />
         </div>
 
-        <SettlementTrack txn={txn} className="mt-8" />
+        <SettlementTrack txn={txn} animate className="mt-8" />
 
         {txn.status === "ON_HOLD" && txn.direction === "out" ? (
           <div className="mt-6 grid gap-3">
