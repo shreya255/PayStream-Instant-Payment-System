@@ -25,7 +25,9 @@ or bank details. Progress and measured results are in [IMPLEMENTATION_PLAN.md](I
 | In the web app | How |
 |----------------|-----|
 | Create an account, sign in, sign out | Email and password. Sessions renew quietly for 7 days. |
-| See your wallet | Balance, money in and out, spending this month, two charts and recent activity |
+| See your wallet | A dashboard with three views: overview, money flow and activity. Balance history over a day to a year, spending by category, a financial health score with its parts, recent payments, security checks and a live feed |
+| Savings goals | Set an amount and a date. Progress is money in minus money out since the goal was set; no money moves |
+| Get around | Ctrl+K (or Cmd+K) finds pages, payments and people, starts a payment, or asks the assistant. Payments still need the review and your PIN |
 | Send money | By handle, saved beneficiary or recent payee. Review, then confirm with your transaction PIN. |
 | Receive money | Your handle and QR code, with an optional amount and note. Copy, download or share. |
 | Scan and pay | Scan a PayStream QR code with the camera, or upload a photo of one |
@@ -37,7 +39,7 @@ or bank details. Progress and measured results are in [IMPLEMENTATION_PLAN.md](I
 | Assistant | Ask about your balance, spending, budgets, failed or suspicious payments, in plain words. Answers stream in, with cards linking to the payments. It can't move money. |
 | Notifications | Live alerts for payments sent, received, waiting on the bank, returned, refunded and flagged; unread count, history, mark as read or unread |
 | Beneficiaries | Save, rename and remove payees; recently paid people are suggested |
-| Settings | Name, password, PIN, theme (light, dark or match device), notification choices |
+| Settings | Name, password, PIN, notification choices |
 | Fraud monitoring (admins and fraud analysts) | Payments scored and flagged, score distribution, daily trend, the held queue, each case with its reasons and history, approve or reject, the model's measured metrics |
 | Operations (admins) | Reconciliation queue with counts, "Check with bank" and manual resolution with evidence; each payment's journals and bank checks; ledger verification; event delivery failures with retry; background job status; the audit log |
 
@@ -617,7 +619,8 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/payments -Heade
 |------|-----------|
 | Sign-in | `POST /api/v1/auth/register`, `/login`, `/refresh`, `/logout` |
 | Profile | `GET` and `PATCH /api/v1/me`, `POST /api/v1/me/password`, `PUT /api/v1/me/pin` |
-| Wallet | `GET /api/v1/wallet`, `GET /api/v1/wallet/summary`, `POST /api/v1/wallet/top-up` |
+| Wallet | `GET /api/v1/wallet`, `GET /api/v1/wallet/summary`, `/history?range=1d\|1w\|1m\|3m\|1y`, `/activity`, `/health`, `POST /api/v1/wallet/top-up` |
+| Savings goals | `GET` and `POST /api/v1/goals`, `DELETE /api/v1/goals/{id}` |
 | Payments | `GET /api/v1/recipients/{handle}`, `POST /api/v1/payments` |
 | Transactions | `GET /api/v1/transactions` (filters, sorting, pages), `/export.csv`, `/{id}`, `/{id}/timeline`, `/{id}/receipt.pdf`, `POST /{id}/refund` |
 | Beneficiaries | `GET` and `POST /api/v1/beneficiaries`, `PATCH` and `DELETE /api/v1/beneficiaries/{id}`, `GET /api/v1/payees/recent` |
@@ -669,6 +672,7 @@ app/
     routes.py           The 0.1 endpoints
     fraud.py            Fraud monitoring: overview, queues, cases, decisions, model card
     insights.py         Insights, categories and budgets
+    wealth.py           Balance history, activity, health score, savings goals
     assistant.py        Assistant chat (streamed), conversations, models
   assistant/
     graph.py            The LangGraph workflow: guard, classify, agents, respond, validate
@@ -708,13 +712,16 @@ app/
     risk.py             The fraud check: score, bands, actions, holds, decisions, the rules fallback
     devices.py          Device ids, stored as keyed hashes
     insights.py         Categories, budgets, recurring and unusual spending
+    wealth.py           Balance history, daily activity, health score, savings goals
   static/checkout.html  "Pay with PayStream" demo shop
 alembic/                Migrations (0001: the 0.1 schema, 0002: users and wallets, 0003: ledger and reliability,
-                        0004: fraud scoring, insights and the assistant)
+                        0004: fraud scoring, insights and the assistant, 0005: savings goals)
 ml/artifacts/fraud/     Trained model bundles with their metadata and metrics (synthetic data)
 frontend/               React, TypeScript, Tailwind CSS web app (Vite)
   src/pages/            One file per page
   src/components/       Layout, design system and shared pieces
+    fx/ three/ viz/     Motion and light, the 3D card and orb (loaded on demand), charts
+    dashboard/ landing/ Dashboard tiles, landing page sections
   src/lib/              API client, sign-in, live notifications, money and payment-link helpers
 tests/                  pytest suite
 docker-compose.yml      Oracle, Redis, API, Celery; profiles for Kafka, Mailpit and the dev server

@@ -1,7 +1,9 @@
+import { motion } from "framer-motion";
 import { Link } from "react-router";
 import { formatCents } from "@/lib/money";
 import type { AssistantCard } from "@/lib/types";
 import { BudgetMeter } from "./BudgetMeter";
+import { AnimatedNumber } from "./fx/AnimatedNumber";
 import { StatusBadge } from "./Status";
 
 /*
@@ -11,11 +13,13 @@ import { StatusBadge } from "./Status";
 
 function Figures({ items }: { items: { label: string; cents: number }[] }) {
   return (
-    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+    <dl className="grid grid-cols-[repeat(auto-fit,minmax(8.5rem,1fr))] gap-x-5 gap-y-3">
       {items.map((i) => (
         <div key={i.label}>
           <dt className="text-[13px] text-muted">{i.label}</dt>
-          <dd className="tabular text-lg font-semibold">{formatCents(i.cents)}</dd>
+          <dd className="display tabular text-2xl font-semibold">
+            <AnimatedNumber value={i.cents} from={0} />
+          </dd>
         </div>
       ))}
     </dl>
@@ -27,11 +31,16 @@ function Bars({ items }: { items: { label: string; cents: number }[] }) {
   const max = Math.max(1, ...items.map((i) => i.cents));
   return (
     <ul className="grid gap-2">
-      {items.map((i) => (
+      {items.map((i, n) => (
         <li key={i.label} className="grid grid-cols-[minmax(6rem,9rem)_1fr_auto] items-center gap-3 text-sm">
           <span className="truncate">{i.label}</span>
-          <span className="h-2 rounded-full bg-surface-2" aria-hidden>
-            <span className="block h-full rounded-full bg-[var(--chart-in)]" style={{ width: `${(100 * i.cents) / max}%` }} />
+          <span className="h-2.5 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+            <motion.span
+              className="block h-full rounded-full bg-[linear-gradient(90deg,#ff5500,#ff8433)]"
+              initial={{ width: 0 }}
+              animate={{ width: `${(100 * i.cents) / max}%` }}
+              transition={{ duration: 0.8, delay: 0.06 * n, ease: [0.16, 1, 0.3, 1] }}
+            />
           </span>
           <span className="tabular font-medium">{formatCents(i.cents)}</span>
         </li>
@@ -40,9 +49,32 @@ function Bars({ items }: { items: { label: string; cents: number }[] }) {
   );
 }
 
+/** Periods side by side, as columns: the shape of a comparison. */
+function Columns({ items }: { items: { label: string; cents: number }[] }) {
+  const max = Math.max(1, ...items.map((i) => i.cents));
+  return (
+    <ul className="flex items-end justify-around gap-4">
+      {items.map((i, n) => (
+        <li key={i.label} className="flex min-w-0 flex-1 flex-col items-center gap-1.5 text-center text-sm">
+          <span className="tabular font-semibold">{formatCents(i.cents)}</span>
+          <span className="flex h-28 w-full max-w-16 items-end" aria-hidden>
+            <motion.span
+              className="block w-full rounded-t-lg bg-[linear-gradient(180deg,#ff8433,#ff5500_60%,#7a2a04)]"
+              initial={{ height: 0 }}
+              animate={{ height: `${Math.max(2, (100 * i.cents) / max)}%` }}
+              transition={{ duration: 0.8, delay: 0.1 * n, ease: [0.16, 1, 0.3, 1] }}
+            />
+          </span>
+          <span className="w-full truncate text-muted">{i.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Card({ title, children }: { title?: string; children: React.ReactNode }) {
   return (
-    <section className="rounded-xl border border-line bg-surface p-4">
+    <section className="lit relative h-full rounded-2xl border border-line-strong bg-surface-2 p-4">
       {title && <h3 className="mb-3 text-sm font-semibold">{title}</h3>}
       {children}
     </section>
@@ -71,7 +103,7 @@ export function AssistantCardView({ card }: { card: AssistantCard }) {
     case "compare":
       return (
         <Card title={card.title}>
-          <Bars items={card.items} />
+          <Columns items={card.items} />
         </Card>
       );
     case "summary":
@@ -113,7 +145,7 @@ export function AssistantCardView({ card }: { card: AssistantCard }) {
                     <span className="block truncate text-sm font-medium">
                       {r.direction === "out" ? "To" : "From"} {r.counterparty}
                     </span>
-                    <span className="text-[12px] text-muted">
+                    <span className="text-[13px] text-muted">
                       {r.date}, {r.reference}
                     </span>
                   </span>

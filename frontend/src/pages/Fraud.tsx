@@ -1,9 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AnimatePresence, motion } from "framer-motion";
 import { FlaskConical, Inbox, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 import { Link, Navigate } from "react-router";
-import { Bar, BarChart, CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { toast } from "sonner";
+import { AnimatedNumber } from "@/components/fx/AnimatedNumber";
 import { ChartCard, Swatch, TooltipBox, axis, tableClass } from "@/components/Charts";
 import { EmptyState, ErrorState, PageHeader } from "@/components/States";
 import { StatusBadge } from "@/components/Status";
@@ -12,19 +14,22 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Select, Textarea } from "@/components/ui/field";
 import { Panel, Skeleton } from "@/components/ui/misc";
+import { RangeTabs } from "@/components/viz/BalanceChart";
+import { BAND_COLOR, RiskRadar, useNewAlerts } from "@/components/viz/RiskRadar";
+import { RadialGauge } from "@/components/viz/shapes";
 import { api } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { formatDateTime, formatWhen } from "@/lib/format";
 import { formatCents } from "@/lib/money";
 import { keys, useFraudOverview, useInvalidateMoney, useModelCard } from "@/lib/queries";
-import type { Assessment, FraudAlert, FraudCase, FraudReviewEntry, ModelCard, RiskBand } from "@/lib/types";
+import type { Assessment, FraudAlert, FraudCase, FraudOverview, FraudReviewEntry, ModelCard, RiskBand } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const BAND: Record<RiskBand, { label: string; tone: string }> = {
   low: { label: "Low", tone: "bg-ok-soft text-ok" },
   medium: { label: "Medium", tone: "bg-wait-soft text-wait" },
-  high: { label: "High", tone: "bg-risk-soft text-risk" },
-  critical: { label: "Critical", tone: "bg-risk text-white dark:text-paper" },
+  high: { label: "High", tone: "bg-flow-soft text-flow-hover" },
+  critical: { label: "Critical", tone: "bg-risk text-paper" },
 };
 const ACTION: Record<string, string> = {
   approve: "Approved",
@@ -38,19 +43,141 @@ const pct = (x: number) => `${(100 * x).toFixed(1)}%`;
 function Score({ assessment }: { assessment: Pick<Assessment, "score" | "band"> }) {
   const band = BAND[assessment.band];
   return (
-    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[13px] font-medium", band.tone)}>
+    <span className={cn("inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-[13px] font-medium", band.tone)}>
       <span className="tabular font-semibold">{assessment.score}</span>
       {band.label}
     </span>
   );
 }
 
-function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
+/** What each reason added. Rule points and SHAP values are different units, so each has its own scale. */
+function Contributions({ reasons }: { reasons: Assessment["reasons"] }) {
+  const max = (source: string) => Math.max(1e-9, ...reasons.filter((r) => r.source === source).map((r) => Math.abs(r.impact)));
   return (
-    <div className="rounded-card border border-line bg-surface p-5">
-      <p className="text-sm text-muted">{label}</p>
-      <p className="mt-1 text-[28px] leading-tight font-semibold tracking-[-0.02em] tabular">{value}</p>
-      {note && <p className="mt-1 text-[13px] text-muted">{note}</p>}
+    <ul className="grid gap-3">
+      {reasons.map((r, i) => (
+        <li key={`${r.source}-${r.feature}`}>
+          <div className="flex items-baseline justify-between gap-4 text-[15px]">
+            <span>{r.text}</span>
+            <span className="tabular shrink-0 text-[13px] text-muted">{r.source === "rule" ? `rule, +${r.impact} points` : r.source === "model" ? `model, SHAP +${r.impact.toFixed(2)}` : "anomaly"}</span>
+          </div>
+          {r.source !== "anomaly" && (
+            <span className="mt-1.5 block h-2 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+              <motion.span
+                className="block h-full rounded-full"
+                style={{ background: r.source === "rule" ? "#ffb347" : "linear-gradient(90deg,#ff5500,#ff8433)" }}
+                initial={{ width: 0 }}
+                animate={{ width: `${(100 * Math.abs(r.impact)) / max(r.source)}%` }}
+                transition={{ duration: 0.7, delay: 0.07 * i, ease: [0.16, 1, 0.3, 1] }}
+              />
+            </span>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+// --- the watch floor ---------------------------------------------------------------------
+
+const useAlerts = (state: "held" | "flagged" | "all") =>
+  useQuery({
+    queryKey: [...keys.fraud, "alerts", state],
+    queryFn: () => api<FraudAlert[]>(`/api/v1/fraud/alerts?state=${state}&limit=100`),
+    refetchInterval: 15_000,
+  });
+
+function Readout({ label, value, note }: { label: string; value: number; note?: string }) {
+  return (
+    <div className="border-t border-line pt-3">
+      <dt className="text-sm text-muted">{label}</dt>
+      <dd className="display text-3xl leading-tight font-semibold">
+        <AnimatedNumber value={value} format={count} />
+      </dd>
+      {note && <dd className="text-[13px] text-muted">{note}</dd>}
+    </div>
+  );
+}
+
+function WatchFloor({ overview: o, days, onOpen }: { overview: FraudOverview; days: number; onOpen: (id: number) => void }) {
+  const flagged = useAlerts("flagged");
+  const held = useAlerts("held");
+  const fresh = useNewAlerts(flagged.data);
+  const since = Date.now() - days * 86_400_000;
+  const shown = (flagged.data ?? []).filter((a) => new Date(a.transaction.created_at).getTime() >= since);
+  const worst = [...(held.data ?? [])].sort((a, b) => b.assessment.score - a.assessment.score)[0];
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-12">
+      <Panel className="p-5 lg:col-span-5 lg:row-span-2">
+        <h2 className="font-semibold">Risk radar</h2>
+        <p className="mb-9 text-sm text-muted">Each mark is a flagged payment. Closer to the centre is riskier; the angle is the time of day.</p>
+        {flagged.isPending ? (
+          <Skeleton className="mx-auto aspect-square w-full max-w-[430px] rounded-full" />
+        ) : flagged.isError ? (
+          <ErrorState error={flagged.error} onRetry={() => flagged.refetch()} />
+        ) : (
+          <RiskRadar alerts={shown} fresh={fresh} onOpen={onOpen} />
+        )}
+        <ul className="mt-9 flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm">
+          {(["medium", "high", "critical"] as const).map((b) => (
+            <li key={b} className="flex items-center gap-2">
+              <span className={b === "critical" ? "size-2.5 rotate-45 rounded-[2px]" : "size-2.5 rounded-full"} style={{ background: BAND_COLOR[b] }} aria-hidden />
+              {BAND[b].label} <span className="tabular text-muted">{o.by_band[b] ?? 0}</span>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      <Panel className="flex flex-col items-center p-5 text-center lg:col-span-3">
+        <h2 className="self-start font-semibold">Highest risk waiting</h2>
+        {worst ? (
+          <button type="button" onClick={() => onOpen(worst.transaction.id)} className="mt-3 grid justify-items-center rounded-2xl p-2 transition-colors hover:bg-surface-2">
+            <RadialGauge value={worst.assessment.score} color={BAND_COLOR[worst.assessment.band]} label={`Risk score of ${worst.transaction.reference}`}>
+              <span className="text-[13px] text-muted">{BAND[worst.assessment.band].label}</span>
+            </RadialGauge>
+            <span className="font-medium">{formatCents(worst.transaction.amount_cents)}</span>
+            <span className="text-sm text-muted">{worst.transaction.reference}</span>
+          </button>
+        ) : (
+          <div className="my-auto grid justify-items-center gap-2 py-8">
+            <ShieldCheck className="size-12 text-ok" aria-hidden />
+            <p className="font-medium">Nothing is waiting</p>
+            <p className="text-sm text-muted">Held payments show their score here.</p>
+          </div>
+        )}
+      </Panel>
+      <Panel className="p-5 lg:col-span-4">
+        <dl className="grid h-full grid-cols-2 content-between gap-x-5 gap-y-4 [&>*:nth-child(-n+2)]:border-0 [&>*:nth-child(-n+2)]:pt-0">
+          <Readout label="Payments scored" value={o.monitored} note={o.by_mode.rules_only ? `${count(o.by_mode.rules_only)} by the rules alone` : undefined} />
+          <Readout label="Flagged" value={o.flagged} note={o.monitored ? `${pct(o.flagged_share)} of those scored` : undefined} />
+          <Readout label="Held now" value={o.held_now.verify + o.held_now.hold + o.held_now.review} note={`${o.held_now.review} need an analyst`} />
+          <Readout label="Analyst decisions" value={(o.decisions.APPROVED ?? 0) + (o.decisions.REJECTED ?? 0)} note={`${o.decisions.APPROVED ?? 0} approved, ${o.decisions.REJECTED ?? 0} rejected`} />
+        </dl>
+      </Panel>
+      <Panel className="p-5 lg:col-span-7">
+        <h2 className="mb-3 font-semibold">Latest flagged</h2>
+        {shown.length === 0 ? (
+          <p className="py-6 text-sm text-muted">No payments flagged in this period. New ones slide in here as they're scored.</p>
+        ) : (
+          <ul>
+            <AnimatePresence initial={false}>
+              {shown.slice(0, 5).map(({ transaction: t, assessment: a }) => (
+                <motion.li key={t.id} layout initial={{ opacity: 0, x: 50 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0 }} transition={{ type: "spring", stiffness: 240, damping: 26 }}>
+                  <button type="button" onClick={() => onOpen(t.id)} className={cn("flex w-full items-center gap-3 rounded-r-xl border-l-2 px-3 py-2.5 text-left transition-colors hover:bg-surface-2", fresh.has(t.id) && "bg-flow-soft")} style={{ borderColor: BAND_COLOR[a.band] }}>
+                    <span className="display tabular w-9 text-2xl font-semibold">{a.score}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[15px]">{a.reasons[0]?.text ?? "Nothing single stood out"}</span>
+                      <span className="block truncate text-[13px] text-muted">
+                        {t.sender.name} to {t.recipient.name}, {formatWhen(t.created_at)}
+                      </span>
+                    </span>
+                    <span className="tabular shrink-0 font-semibold">{formatCents(t.amount_cents)}</span>
+                  </button>
+                </motion.li>
+              ))}
+            </AnimatePresence>
+          </ul>
+        )}
+      </Panel>
     </div>
   );
 }
@@ -149,16 +276,7 @@ function CaseDialog({ txnId, onClose }: { txnId: number | null; onClose: () => v
                   {a.reasons.length === 0 ? (
                     <p className="text-sm text-muted">Nothing stood out.</p>
                   ) : (
-                    <ul className="grid gap-1.5">
-                      {a.reasons.map((r) => (
-                        <li key={`${r.source}-${r.feature}`} className="flex items-baseline justify-between gap-4 text-[15px]">
-                          <span>{r.text}</span>
-                          <span className="shrink-0 text-[13px] text-muted tabular">
-                            {r.source === "rule" ? `rule, +${r.impact} points` : r.source === "model" ? `model, SHAP +${r.impact.toFixed(2)}` : "anomaly"}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <Contributions reasons={a.reasons} />
                   )}
                 </section>
               )}
@@ -238,7 +356,7 @@ function Reviews({ items, showPayment }: { items: FraudReviewEntry[]; showPaymen
   return (
     <ol className="grid gap-2">
       {items.map((r, i) => (
-        <li key={i} className="grid gap-0.5 text-[15px] sm:grid-cols-[10rem_1fr]">
+        <li key={i} className="grid gap-0.5 text-[15px] sm:grid-cols-[12.5rem_1fr]">
           <span className="text-sm text-muted">{formatDateTime(r.at)}</span>
           <span>
             <span className="font-medium">{DECISION[r.decision] ?? r.decision}</span>
@@ -264,11 +382,7 @@ function Reviews({ items, showPayment }: { items: FraudReviewEntry[]; showPaymen
 
 function Queue({ onOpen }: { onOpen: (id: number) => void }) {
   const [state, setState] = useState<"held" | "flagged" | "all">("held");
-  const query = useQuery({
-    queryKey: [...keys.fraud, "alerts", state],
-    queryFn: () => api<FraudAlert[]>(`/api/v1/fraud/alerts?state=${state}&limit=100`),
-    refetchInterval: 15_000,
-  });
+  const query = useAlerts(state);
   const tabs = [
     ["held", "Held now"],
     ["flagged", "Flagged"],
@@ -280,20 +394,7 @@ function Queue({ onOpen }: { onOpen: (id: number) => void }) {
         <h2 id="queue-heading" className="font-semibold">
           Payments
         </h2>
-        <div className="flex gap-1 rounded-[10px] bg-surface-2 p-1" role="tablist" aria-label="Which payments">
-          {tabs.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              role="tab"
-              aria-selected={state === value}
-              onClick={() => setState(value)}
-              className={cn("rounded-lg px-3 py-1 text-sm transition-colors", state === value ? "bg-surface font-medium shadow-sm" : "text-muted hover:text-ink")}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        <RangeTabs id="queue" label="Which payments" value={state} options={tabs} onChange={setState} />
       </div>
       {query.isPending ? (
         <Skeleton className="mt-4 h-40" />
@@ -380,7 +481,7 @@ function MetricsTable({ card }: { card: ModelCard }) {
           {rows.map((r) => (
             <tr key={r.name} className="border-t border-line">
               <td>
-                {r.name} <span className="block text-[12px] text-muted">{r.note}</span>
+                {r.name} <span className="block text-[13px] text-muted">{r.note}</span>
               </td>
               <td className="text-right">{f(r.auc)}</td>
               <td className="text-right">{f(r.pr)}</td>
@@ -403,12 +504,12 @@ function ConfusionMatrix({ cm, title }: { cm: { tn: number; fp: number; fn: numb
       <figcaption className="mb-2 text-sm font-medium">{title}</figcaption>
       <div className="grid grid-cols-[auto_1fr_1fr] gap-1.5 text-sm">
         <span />
-        <span className="text-center text-[12px] text-muted">Predicted normal</span>
-        <span className="text-center text-[12px] text-muted">Predicted fraud</span>
-        <span className="self-center pr-2 text-right text-[12px] text-muted">Normal</span>
+        <span className="text-center text-[13px] text-muted">Predicted normal</span>
+        <span className="text-center text-[13px] text-muted">Predicted fraud</span>
+        <span className="self-center pr-2 text-right text-[13px] text-muted">Normal</span>
         <span className={cn(cell, "bg-surface-2")}>{count(cm.tn)}</span>
         <span className={cn(cell, "bg-wait-soft")}>{count(cm.fp)}</span>
-        <span className="self-center pr-2 text-right text-[12px] text-muted">Fraud</span>
+        <span className="self-center pr-2 text-right text-[13px] text-muted">Fraud</span>
         <span className={cn(cell, "bg-risk-soft")}>{count(cm.fn)}</span>
         <span className={cn(cell, "bg-ok-soft")}>{count(cm.tp)}</span>
       </div>
@@ -427,7 +528,7 @@ function Importance({ values }: { values: Record<string, number> }) {
         <li key={name} className="grid grid-cols-[minmax(0,3fr)_minmax(3rem,2fr)_2.5rem] items-center gap-3 text-sm">
           <span className="truncate">{name.replaceAll("_", " ")}</span>
           <span className="h-2 rounded-full bg-surface-2" aria-hidden>
-            <span className="block h-full rounded-full bg-[var(--chart-in)]" style={{ width: `${(100 * v) / max}%` }} />
+            <span className="block h-full rounded-full bg-[linear-gradient(90deg,#ff5500,#ff8433)]" style={{ width: `${(100 * v) / max}%` }} />
           </span>
           <span className="text-right text-muted tabular">{v.toFixed(2)}</span>
         </li>
@@ -552,17 +653,8 @@ function FraudDashboard() {
       ) : (
         o && (
           <>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <Tile label="Payments scored" value={count(o.monitored)} note={o.by_mode.rules_only ? `${count(o.by_mode.rules_only)} by the rules alone` : o.model_version ? `Model ${o.model_version}` : undefined} />
-              <Tile label="Flagged" value={count(o.flagged)} note={o.monitored ? `${pct(o.flagged_share)} of scored payments` : undefined} />
-              <Tile label="Held now" value={count(o.held_now.verify + o.held_now.hold + o.held_now.review)} note={`${o.held_now.review} for an analyst, ${o.held_now.verify} for the payer to confirm, ${o.held_now.hold} on a timed hold`} />
-              <Tile
-                label="Decisions"
-                value={count((o.decisions.APPROVED ?? 0) + (o.decisions.REJECTED ?? 0))}
-                note={`${o.decisions.APPROVED ?? 0} approved, ${o.decisions.REJECTED ?? 0} rejected, ${o.decisions.CONFIRMED_BY_PAYER ?? 0} confirmed by payers`}
-              />
-            </div>
-            <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            <WatchFloor overview={o} days={days} onOpen={setOpenCase} />
+            <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-2">
               <ChartCard
                 title="Risk scores"
                 description="How many payments fell in each score range"
@@ -601,7 +693,11 @@ function FraudDashboard() {
                         return <TooltipBox title={`Score ${b.from} to ${b.to}`} rows={[{ label: "payments", value: b.count, color: "var(--chart-in)" }]} format={count} />;
                       }}
                     />
-                    <Bar dataKey="count" fill="var(--chart-in)" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                    <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={32}>
+                      {o.score_histogram.map((b) => (
+                        <Cell key={b.from} fill={BAND_COLOR[b.to <= 30 ? "low" : b.to <= 60 ? "medium" : b.to <= 80 ? "high" : "critical"]} />
+                      ))}
+                    </Bar>
                   </BarChart>
                 </ResponsiveContainer>
               </ChartCard>
@@ -672,7 +768,7 @@ function FraudDashboard() {
         <Queue onOpen={setOpenCase} />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[3fr_2fr]">
+      <div className="mt-4 grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[3fr_2fr]">
         <ModelPanel />
         <Panel className="p-5" aria-labelledby="history-heading">
           <h2 id="history-heading" className="font-semibold">

@@ -4,8 +4,59 @@ This file records what has been built, what changed, how it was tested and what 
 resume in a new session.
 
 **Current state:** sign-in and the wallet app, the ledger with reliable payment processing, and fraud
-scoring with money insights and the AI assistant are complete and verified. The last of these is not
-committed yet.
+scoring with money insights and the AI assistant are complete and verified. The web app has since been
+redesigned.
+
+## Web app redesign
+
+A dark, black-and-orange design, custom built. Decisions and reasons are in
+[docs/redesign.md](docs/redesign.md). Payments, fraud scoring, the assistant and the existing API
+contracts are unchanged.
+
+### Completed features
+
+| Area | Delivered |
+|------|-----------|
+| Design system | Colour tokens, Space Grotesk and Inter (self-hosted), raised surfaces lit by the cursor, ambient light, spring motion, shimmer loading states. Dark only: the theme choice is gone |
+| Landing page | An interactive 3D card with a payment network, a pinned horizontal showcase, an explorable payment path |
+| Navigation | Collapsible sidebar with expandable groups, a sliding active marker, page transitions, a command palette (Ctrl+K) |
+| Dashboard | Three views that rearrange shared tiles: metallic wallet card (tilt, flip, hide balance), balance history by range, what stands out, spending donut, health score, savings goals, security checks, activity heatmap, money flow, live feed |
+| Assistant | An orb whose states follow the server's event stream, the steps it really took, animated figures, follow-up questions, a stop button |
+| Payments | Six steps with the PIN inline and a processing screen while the request is open. The result shows only once the server answers, drawn as sent, waiting or returned |
+| Fraud monitoring | A radar and a feed of real alerts (only new ones animate), a gauge for the riskiest held payment, contribution bars for each reason |
+| Other pages | Expandable transaction rows, money flow on Insights, a sign-up card that fills in as you type, recoloured receive, scan and demo shop pages |
+
+### Backend additions
+
+- `GET /api/v1/wallet/history`, `/wallet/activity`, `/wallet/health`; `GET` and `POST /api/v1/goals`,
+  `DELETE /api/v1/goals/{id}`.
+- Migration `0005_savings_goals`: the `savings_goals` table.
+
+### Test results
+
+- Backend: 174 passed (SQLite). Web app: 41 passed; type check and production build clean. Ruff clean.
+- In a browser at 1440 px, against the running API: landing, sign-in, dashboard, command palette,
+  a $1.50 payment from start to receipt, assistant answers, transactions, Insights, fraud monitoring and a case.
+- At 375 px: the landing page and every main signed-in page checked for sideways overflow. The landing page and fraud
+  monitoring had some; fixed.
+
+### Bugs found and fixed
+
+- Pages crashed after sign-in in newer Chromium versions, where `window.scrollTo` returns a promise that
+  an effect was passing back to React.
+- The command palette hid payments found by the server, and said nothing matched above the results.
+- The landing page crashed if a mouse was connected or removed while it was open (a hook called conditionally).
+- The activity heatmap drew the current, unfinished week as oversized squares.
+
+### Known limitations
+
+- Frame rate was not measured: the browser available for checks throttles its pages.
+- The reduced-motion versions were written but not checked in a browser.
+- **The local model starts slowly here.** On this laptop (8 GB of memory) `qwen2.5:3b` took 2 min 40 s for its
+  first reply after a cold start, longer than `LLM_TIMEOUT_SECONDS` (90), so the assistant fell back to an
+  answer written from the data and said so. Once loaded, it answered a spending question in 6.3 s, and
+  the figures passed validation.
+- One question was tried with the real model; tool choice and longer conversations need more trials.
 
 ## Fraud scoring, money insights and the AI assistant
 
@@ -201,8 +252,7 @@ long names; a long conversation title widening the list; "0 seconds after the pr
 
 ### Remaining tasks
 
-- Try the assistant with `qwen2.5:3b` through Ollama on this machine (installed; the model was
-  downloading when this was written).
+- Try more questions with `qwen2.5:3b`; see the redesign section above for the first result.
 - Run the Oracle test job and the Docker stack on a machine with Docker.
 
 ## Ledger and reliable payment processing
