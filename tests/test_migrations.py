@@ -111,7 +111,7 @@ def test_upgrades_a_0_1_database_and_keeps_its_data(tmp_path):
             None,
         )
         version = db.execute(text("select version_num from alembic_version")).scalar()
-    assert version == "0004"
+    assert version == "0005"
     assert {"users", "beneficiaries", "refresh_tokens"} <= set(inspect(engine).get_table_names())
     engine.dispose()
 

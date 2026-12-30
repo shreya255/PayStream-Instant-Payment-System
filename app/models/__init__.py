@@ -1,9 +1,10 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 
 from sqlalchemy import (
     TIMESTAMP,
     CheckConstraint,
+    Date,
     Float,
     ForeignKey,
     Identity,
@@ -530,6 +531,23 @@ class Budget(Base):
     amount_cents: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
     updated_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class SavingsGoal(Base):
+    """A target to save by a date. Progress is worked out from payments; no money moves."""
+
+    __tablename__ = "savings_goals"
+    __table_args__ = (
+        CheckConstraint("target_cents > 0", name="ck_savings_goals_target"),
+        Index("ix_savings_goals_user", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    name: Mapped[str] = mapped_column(String(40))
+    target_cents: Mapped[int]
+    target_date: Mapped[date] = mapped_column(Date)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
 
 
 class ChatConversation(Base):

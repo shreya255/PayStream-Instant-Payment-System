@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import admin, assistant, fraud, insights, notifications, routes, v1
+from app.api import admin, assistant, fraud, insights, notifications, routes, v1, wealth
 from app.config import settings
 from app.context import (
     accept_correlation_id,
@@ -219,6 +219,7 @@ app.include_router(notifications.router)
 app.include_router(admin.router)
 app.include_router(fraud.router)
 app.include_router(insights.router)
+app.include_router(wealth.router)
 app.include_router(assistant.router)
 app.include_router(routes.router)
 
