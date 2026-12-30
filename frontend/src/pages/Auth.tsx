@@ -1,12 +1,14 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Eye, EyeOff } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { z } from "zod";
 import { GuestOnly } from "@/components/AppShell";
+import { Ambient } from "@/components/fx/Ambient";
 import { Logo } from "@/components/Logo";
+import { Chip, EmbossedMark, MetalCard } from "@/components/MetalCard";
 import { Button } from "@/components/ui/button";
 import { Field, Input } from "@/components/ui/field";
 import { ApiError } from "@/lib/api";
@@ -14,19 +16,43 @@ import { useAuth } from "@/lib/auth";
 import { HANDLE_RE } from "@/lib/paylink";
 import { safeNext } from "@/lib/utils";
 
-function AuthLayout({ title, subtitle, children, footer }: { title: string; subtitle: ReactNode; children: ReactNode; footer: ReactNode }) {
+/** The card on the left fills in with the name and handle as they're typed. */
+function AuthLayout({ title, subtitle, children, footer, name, handle }: { title: string; subtitle: ReactNode; children: ReactNode; footer: ReactNode; name?: string; handle?: string }) {
   return (
-    <div className="flex min-h-dvh flex-col items-center px-5 py-10">
+    <div className="grid min-h-dvh lg:grid-cols-[1.1fr_1fr]">
+      <Ambient strong />
+      <aside className="relative hidden flex-col justify-center overflow-hidden border-r border-line px-[8%] lg:flex" aria-hidden>
+        <div className="grid-lines absolute inset-0" />
+        <MetalCard
+          float
+          className="relative mx-auto max-w-[460px]"
+          front={
+            <>
+              <div className="flex items-start justify-between">
+                <EmbossedMark />
+                <Chip />
+              </div>
+              <div className="mt-auto">
+                <p className="display min-h-[1.2em] truncate text-3xl font-semibold">{name || "PayStream"}</p>
+                <p className="mt-1 text-[15px] text-[#c9c4bf]">{handle ? `@${handle}` : "Simulated wallet"}</p>
+              </div>
+            </>
+          }
+        />
+        <p className="display relative mx-auto mt-14 max-w-[460px] text-[clamp(1.8rem,2.6vw,2.6rem)] leading-[1.1] font-semibold text-balance">Every payment checked. Every cent accounted for.</p>
+      </aside>
+      <div className="flex flex-col items-center px-5 py-10 lg:justify-center">
       <Link to="/" aria-label="PayStream AI home" className="mb-10">
         <Logo />
       </Link>
       <main className="w-full max-w-[400px]">
-        <h1 className="text-[28px] leading-tight font-semibold tracking-[-0.02em]">{title}</h1>
+        <h1 className="text-[2.4rem] leading-tight font-semibold tracking-[-0.03em]">{title}</h1>
         <p className="mt-1.5 text-muted">{subtitle}</p>
         <div className="mt-8">{children}</div>
         <p className="mt-6 text-center text-sm text-muted">{footer}</p>
       </main>
-      <p className="mt-auto pt-10 text-[13px] text-muted">Simulated payments. No real money moves.</p>
+      <p className="pt-10 text-[13px] text-muted max-lg:mt-auto">Simulated payments. No real money moves.</p>
+      </div>
     </div>
   );
 }
@@ -141,6 +167,7 @@ export function Register() {
     resolver: zodResolver(registerSchema),
     defaultValues: { full_name: "", email: "", handle: "", password: "" },
   });
+  const typed = useWatch({ control: form.control });
   const { errors, isSubmitting } = form.formState;
 
   const onSubmit = form.handleSubmit(async ({ handle, ...rest }) => {
@@ -167,6 +194,8 @@ export function Register() {
   return (
     <AuthLayout
       title="Create your account"
+      name={typed.full_name?.trim()}
+      handle={typed.handle?.trim().replace(/^@/, "").toLowerCase()}
       subtitle="Get a wallet, a handle and a QR code in under a minute."
       footer={
         <>

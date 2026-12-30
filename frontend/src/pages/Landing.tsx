@@ -1,222 +1,272 @@
-import {
-  Check,
-  Fingerprint,
-  KeyRound,
-  QrCode,
-  ReceiptText,
-  ShieldAlert,
-  Users,
-} from "lucide-react";
-import { useState } from "react";
+import Lenis from "lenis";
+import "lenis/dist/lenis.css";
+import { motion, useReducedMotion, useScroll, useTransform } from "framer-motion";
+import { ArrowDown, Check, Clock3, ShieldCheck } from "lucide-react";
+import { type ReactNode, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import { Ambient } from "@/components/fx/Ambient";
+import { Magnetic } from "@/components/fx/Magnetic";
+import { useOnScreen, useRich3D } from "@/components/fx/pointer";
+import { PaymentPath } from "@/components/landing/PaymentPath";
+import { Showcase } from "@/components/landing/Showcase";
 import { Logo } from "@/components/Logo";
-import { SettlementTrack } from "@/components/SettlementTrack";
+import { Chip, EmbossedMark, MetalCard } from "@/components/MetalCard";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
-import type { Txn } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
+const HeroScene = lazy(() => import("@/components/three/HeroScene"));
 const REPO = "https://github.com/shreya255/PayStream-Instant-Payment-System";
+const rise = { duration: 0.9, ease: [0.16, 1, 0.3, 1] as const };
 
-function example(status: Txn["status"], attempts: number): Txn {
-  return {
-    id: 0,
-    reference: "PS-EXAMPLE",
-    kind: "TRANSFER",
-    status,
-    direction: "out",
-    amount_cents: 1420,
-    description: "Flat white and a croissant",
-    counterparty: { name: "Corner Café", handle: "cornercafe" },
-    sender: { name: "You", handle: "you" },
-    recipient: { name: "Corner Café", handle: "cornercafe" },
-    attempts,
-    created_at: new Date().toISOString(),
-    updated_at: null,
-    failure_reason: null,
-    can_refund: false,
-  };
+function Line({ children, delay }: { children: ReactNode; delay: number }) {
+  return (
+    <span className="block overflow-hidden pb-[0.12em] [margin-bottom:-0.12em]">
+      <motion.span className="block" initial={{ y: "108%" }} animate={{ y: 0 }} transition={{ ...rise, delay }}>
+        {children}
+      </motion.span>
+    </span>
+  );
 }
 
-/** The hero: one example payment, and what happens when the bank goes quiet. */
-function PaymentExample() {
-  const [timedOut, setTimedOut] = useState(false);
-  const txn = timedOut ? example("UNKNOWN", 3) : example("COMPLETED", 1);
+function FloatingNote({ className, delay, children }: { className: string; delay: number; children: ReactNode }) {
   return (
-    <div className="rounded-[18px] border border-line bg-surface p-5 shadow-[0_30px_80px_-40px_rgba(42,33,71,0.5)] sm:p-7">
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <p className="text-sm text-muted">Example payment to @cornercafe</p>
-          <p className="mt-1 text-[40px] leading-none font-semibold tracking-[-0.03em]">$14.20</p>
+    <motion.div initial={{ opacity: 0, y: 26 }} animate={{ opacity: 1, y: 0 }} transition={{ ...rise, delay }} className={cn("absolute hidden lg:block", className)}>
+      <div className="plate flex items-center gap-3 rounded-2xl px-4 py-3 text-[15px]" style={{ animation: `float-y ${6 + delay}s ease-in-out infinite` }}>
+        {children}
+      </div>
+    </motion.div>
+  );
+}
+
+function FlatCard() {
+  return (
+    <MetalCard
+      float
+      className="mx-auto max-w-md"
+      front={
+        <>
+          <div className="flex items-start justify-between">
+            <EmbossedMark />
+            <Chip />
+          </div>
+          <p className="display mt-auto text-2xl font-medium">@yourname</p>
+          <p className="text-sm text-muted">Simulated wallet</p>
+        </>
+      }
+      back={null}
+    />
+  );
+}
+
+function Hero({ signedIn }: { signedIn: boolean }) {
+  const section = useRef<HTMLElement>(null);
+  const rich = useRich3D();
+  const running = useOnScreen(section);
+  const { scrollYProgress } = useScroll({ target: section, offset: ["start start", "end start"] });
+  const y = useTransform(scrollYProgress, [0, 1], [0, -90]);
+  const fade = useTransform(scrollYProgress, [0, 0.75], [1, 0]);
+  return (
+    <section ref={section} className="relative flex min-h-dvh flex-col justify-center overflow-hidden">
+      {rich && (
+        <div className="absolute inset-0" aria-hidden>
+          <Suspense fallback={null}>
+            <motion.div className="size-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 1.4 }}>
+              <HeroScene running={running} />
+            </motion.div>
+          </Suspense>
+          <div className="absolute inset-y-0 left-0 w-3/5 bg-[linear-gradient(90deg,rgb(5_5_5/0.85)_25%,transparent)]" />
+          <div className="absolute inset-x-0 bottom-0 h-40 bg-[linear-gradient(0deg,var(--void),transparent)]" />
         </div>
-        <span className="rounded-full bg-flow-soft px-2.5 py-1 text-[13px] text-flow">Simulated</span>
-      </div>
-      <SettlementTrack key={String(timedOut)} txn={txn} animate className="mt-8" />
-      <p className="mt-6 min-h-[4.5rem] text-[15px] text-muted" aria-live="polite">
-        {timedOut
-          ? "The bank didn't answer after three tries. PayStream doesn't guess: the $14.20 stays held while it asks the bank what happened, then delivers or refunds it."
-          : "Money leaves your balance, goes through the bank, and lands with Corner Café. Every step is recorded."}
-      </p>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button variant={timedOut ? "secondary" : "primary"} size="sm" onClick={() => setTimedOut((t) => !t)}>
-          {timedOut ? "Replay a normal payment" : "Make the bank time out"}
-        </Button>
-      </div>
-    </div>
+      )}
+      <motion.div style={{ y, opacity: fade }} className="relative mx-auto grid w-full max-w-[1240px] gap-12 px-5 pt-28 pb-16 sm:px-8">
+        <div className="max-w-[820px]">
+          <h1 className="font-semibold tracking-[-0.05em]">
+            <span className="block text-[clamp(3.4rem,10.4vw,9rem)] leading-[0.88]">
+              <Line delay={0.1}>Money in</Line>
+              <Line delay={0.2}>
+                <span className="molten">Motion.</span>
+              </Line>
+            </span>
+            <span className="mt-5 block text-[clamp(1.55rem,3.2vw,2.6rem)] leading-[1.04] tracking-[-0.035em]">
+              <Line delay={0.38}>
+                <span className="molten">Intelligence</span> in Every Transaction.
+              </Line>
+            </span>
+          </h1>
+          <motion.div initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} transition={{ ...rise, delay: 0.6 }}>
+            <p className="mt-7 max-w-lg text-lg text-[#c9c6c2]">
+              Send money by handle, have every payment checked before it leaves, and ask an assistant where it all went. A simulated platform: no real money moves.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <Magnetic>
+                <Button asChild size="lg" className="h-14 px-7 text-[17px]">
+                  <Link to={signedIn ? "/dashboard" : "/register"}>{signedIn ? "Open dashboard" : "Create an account"}</Link>
+                </Button>
+              </Magnetic>
+              <Button asChild size="lg" variant="secondary" className="h-14 px-6">
+                <a href="#path">
+                  <ArrowDown /> Follow a payment
+                </a>
+              </Button>
+            </div>
+          </motion.div>
+        </div>
+        {!rich && <FlatCard />}
+      </motion.div>
+      {rich && (
+        <>
+          <FloatingNote className="top-[19%] right-[6%]" delay={1.1}>
+            <Check className="size-5 text-ok" aria-hidden />
+            <span>
+              Example payment <span className="font-semibold">$14.20 delivered</span>
+            </span>
+          </FloatingNote>
+          <FloatingNote className="right-[31%] bottom-[15%]" delay={1.35}>
+            <ShieldCheck className="size-5 text-flow" aria-hidden />
+            <span>Checked before the bank sees it</span>
+          </FloatingNote>
+          <FloatingNote className="right-[4%] bottom-[24%]" delay={1.6}>
+            <Clock3 className="size-5 text-amber" aria-hidden />
+            <span>Bank quiet? Held, not lost</span>
+          </FloatingNote>
+        </>
+      )}
+    </section>
   );
 }
 
 const STEPS = [
-  { title: "Create your account", body: "You get a handle, like @alice, and a personal QR code to get paid." },
-  { title: "Add demo funds", body: "Top up with up to $1,000 at a time. It's simulated money, so add as much as you like." },
-  { title: "Pay by handle or scan", body: "Review the amount and recipient, then confirm with your transaction PIN." },
-  { title: "Follow it to the end", body: "Watch the payment settle, then download a receipt or export your history." },
+  ["Create your account", "You get a handle, like @alice, and a personal QR code to get paid."],
+  ["Add demo funds", "Top up by as much as $1,000 at a time. It's simulated, so there's always more."],
+  ["Pay by handle or scan", "Review who and how much, then confirm with your PIN."],
+  ["Follow it to the end", "Watch it settle, download the receipt, and ask the assistant about it later."],
 ];
 
-const FEATURES = [
-  { icon: QrCode, title: "Handles and QR codes", body: "Share @yourname or a QR code with an amount already filled in. Scan with your camera or from a photo." },
-  { icon: Fingerprint, title: "No double charges", body: "Each payment carries its own key. A double tap or a network retry is recognised, never charged twice." },
-  { icon: KeyRound, title: "Transaction PIN", body: "Every payment needs your PIN. Five wrong tries lock payments for 15 minutes." },
-  { icon: Users, title: "Saved beneficiaries", body: "Keep the people you pay often, with your own nicknames, one tap from the send screen." },
-  { icon: ReceiptText, title: "History you can use", body: "Search, filter by date, amount or status, export to CSV, and download PDF receipts." },
-  { icon: ShieldAlert, title: "Fraud rules", body: "Unusually large or rapid payments are flagged for an administrator to review." },
-];
-
-const SECURITY = [
-  "Passwords and PINs are hashed with Argon2, never stored as typed.",
-  "Sign-ins last 15 minutes and renew quietly. A renewal token works once; if a copy is reused, the session ends everywhere.",
-  "Each wallet, payment and receipt is visible only to the people in it.",
-  "Amounts are whole cents from the database to the screen. No floating-point rounding.",
-  "PayStream never asks for card numbers or bank logins.",
-];
-
-export function Landing() {
-  const { status } = useAuth();
-  const signedIn = status === "signed-in";
+function TopBar({ signedIn }: { signedIn: boolean }) {
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const on = () => setScrolled(window.scrollY > 24);
+    on();
+    window.addEventListener("scroll", on, { passive: true });
+    return () => window.removeEventListener("scroll", on);
+  }, []);
   return (
-    <div className="min-h-dvh">
-      <header className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5 sm:px-8">
+    <motion.header initial={{ y: -80 }} animate={{ y: 0 }} transition={{ ...rise, delay: 0.3 }} className="fixed inset-x-0 top-0 z-40 px-3 pt-3">
+      <div
+        className={cn(
+          "mx-auto flex h-14 max-w-[1240px] items-center justify-between gap-4 rounded-2xl border px-4 transition-[background-color,border-color] duration-500",
+          scrolled ? "border-line-strong bg-[#0d0c0c]/92 backdrop-blur-md" : "border-transparent",
+        )}
+      >
         <Link to="/" aria-label="PayStream AI home">
           <Logo />
         </Link>
-        <nav aria-label="Sections" className="hidden items-center gap-6 text-[15px] text-muted md:flex">
-          <a href="#how" className="hover:text-ink">How it works</a>
-          <a href="#features" className="hover:text-ink">Features</a>
-          <a href="#security" className="hover:text-ink">Security</a>
+        <nav aria-label="Sections" className="hidden items-center gap-1 text-[15px] md:flex">
+          {[
+            ["#features", "Features"],
+            ["#path", "How payments move"],
+            ["#start", "Get started"],
+          ].map(([href, label]) => (
+            <a key={href} href={href} className="group relative px-3 py-2 text-muted transition-colors hover:text-ink">
+              {label}
+              <span className="absolute inset-x-3 bottom-1 h-px origin-left scale-x-0 bg-flow transition-transform duration-300 group-hover:scale-x-100" aria-hidden />
+            </a>
+          ))}
         </nav>
         <div className="flex items-center gap-2">
           {signedIn ? (
-            <Button asChild>
+            <Button asChild size="sm">
               <Link to="/dashboard">Open dashboard</Link>
             </Button>
           ) : (
             <>
-              <Button asChild variant="ghost" className="hidden sm:inline-flex">
+              <Button asChild variant="quiet" size="sm">
                 <Link to="/login">Sign in</Link>
               </Button>
-              <Button asChild>
+              <Button asChild size="sm" className="hidden sm:inline-flex">
                 <Link to="/register">Create account</Link>
               </Button>
             </>
           )}
         </div>
-      </header>
+      </div>
+    </motion.header>
+  );
+}
 
+export function Landing() {
+  const { status } = useAuth();
+  const signedIn = status === "signed-in";
+  const reduce = useReducedMotion();
+  useEffect(() => {
+    if (reduce) return;
+    const lenis = new Lenis({ autoRaf: true, anchors: { offset: -72 }, lerp: 0.12 });
+    return () => lenis.destroy();
+  }, [reduce]);
+  return (
+    <div className="min-h-dvh">
+      <Ambient strong />
+      <TopBar signedIn={signedIn} />
       <main>
-        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pt-10 pb-20 sm:px-8 lg:grid-cols-[1.05fr_1fr] lg:pt-20">
-          <div>
-            <h1 className="text-[clamp(2.4rem,5.4vw,4.1rem)] leading-[1.02] font-semibold tracking-[-0.035em] text-balance">
-              Send money by handle. Know where it is at every step.
-            </h1>
-            <p className="mt-6 max-w-xl text-lg text-muted">
-              PayStream moves money between wallets in seconds. If the bank stops answering
-              mid-payment, your money is held and checked with the bank, never refunded on a
-              guess or sent twice.
-            </p>
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Button asChild size="lg">
-                <Link to={signedIn ? "/dashboard" : "/register"}>{signedIn ? "Open dashboard" : "Create an account"}</Link>
-              </Button>
-              {!signedIn && (
-                <Button asChild size="lg" variant="secondary">
-                  <Link to="/login">Sign in</Link>
-                </Button>
-              )}
-            </div>
-            <p className="mt-5 text-sm text-muted">
-              A simulated payment platform for demos and learning. No real money moves.
-            </p>
+        <Hero signedIn={signedIn} />
+        <Showcase />
+
+        <section id="path" className="mx-auto max-w-[1240px] scroll-mt-24 px-5 py-24 sm:px-8">
+          <div className="mb-10 grid gap-4 lg:grid-cols-[1.3fr_1fr] lg:items-end">
+            <h2 className="text-[clamp(2rem,5vw,3.6rem)] leading-[1.02] font-semibold">Four stops between you and them</h2>
+            <p className="text-lg text-muted">This is the path the code takes. Choose what goes wrong and see where the money is when it does.</p>
           </div>
-          <PaymentExample />
+          <PaymentPath />
         </section>
 
-        <section id="how" className="border-y border-line bg-surface">
-          <div className="mx-auto max-w-6xl px-5 py-20 sm:px-8">
-            <h2 className="text-3xl font-semibold tracking-[-0.02em]">How it works</h2>
-            <ol className="mt-10 grid gap-x-8 gap-y-10 sm:grid-cols-2 lg:grid-cols-4">
-              {STEPS.map((step, i) => (
-                <li key={step.title}>
-                  <span className="grid size-9 place-items-center rounded-full border-2 border-flow text-sm font-semibold text-flow" aria-hidden>
+        <section id="start" className="overflow-x-clip mx-auto max-w-[1240px] scroll-mt-24 px-5 py-24 sm:px-8">
+          <div className="grid gap-12 lg:grid-cols-[1fr_1.25fr]">
+            <div className="lg:sticky lg:top-28 lg:self-start">
+              <h2 className="text-[clamp(2rem,5vw,3.6rem)] leading-[1.02] font-semibold">Your first payment in about a minute</h2>
+              <p className="mt-4 max-w-md text-lg text-muted">PayStream never asks for a card number or a bank login. There's nothing real to lose.</p>
+              <Magnetic className="mt-8">
+                <Button asChild size="lg" className="h-14 px-7 text-[17px]">
+                  <Link to={signedIn ? "/dashboard" : "/register"}>{signedIn ? "Open dashboard" : "Create an account"}</Link>
+                </Button>
+              </Magnetic>
+            </div>
+            <ol className="relative grid gap-3">
+              {STEPS.map(([title, body], i) => (
+                <motion.li
+                  key={title}
+                  initial={{ opacity: 0, x: 40 }}
+                  whileInView={{ opacity: 1, x: 0 }}
+                  viewport={{ once: true, margin: "-80px" }}
+                  transition={{ ...rise, duration: 0.7 }}
+                  className="plate lit grid grid-cols-[auto_1fr] items-baseline gap-6 rounded-[22px] p-6 sm:p-7"
+                  style={{ marginLeft: `calc(${i} * clamp(0px, 2vw, 28px))` }}
+                >
+                  <span className="display text-4xl font-semibold text-flow" aria-hidden>
                     {i + 1}
                   </span>
-                  <h3 className="mt-4 text-lg font-semibold">{step.title}</h3>
-                  <p className="mt-1.5 text-muted">{step.body}</p>
-                </li>
+                  <div>
+                    <h3 className="text-xl font-semibold">{title}</h3>
+                    <p className="mt-1 text-muted">{body}</p>
+                  </div>
+                </motion.li>
               ))}
             </ol>
           </div>
         </section>
-
-        <section id="features" className="mx-auto max-w-6xl px-5 py-20 sm:px-8">
-          <div className="grid gap-10 lg:grid-cols-[1fr_2fr]">
-            <div>
-              <h2 className="text-3xl font-semibold tracking-[-0.02em]">Everything a wallet needs</h2>
-              <p className="mt-3 text-muted">
-                Payments, the tools around them, and a clear record of all of it.
-              </p>
-            </div>
-            <ul className="grid gap-px overflow-hidden rounded-card border border-line bg-line sm:grid-cols-2">
-              {FEATURES.map(({ icon: Icon, title, body }) => (
-                <li key={title} className="bg-paper p-6">
-                  <Icon className="size-5 text-flow" aria-hidden />
-                  <h3 className="mt-3 font-semibold">{title}</h3>
-                  <p className="mt-1 text-[15px] text-muted">{body}</p>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
-
-        <section id="security" className="bg-[#2a2147] text-[#f3f0fb] dark:bg-surface">
-          <div className="mx-auto grid max-w-6xl gap-10 px-5 py-20 sm:px-8 lg:grid-cols-2">
-            <div>
-              <h2 className="text-3xl font-semibold tracking-[-0.02em]">Built like the real thing, without the real money</h2>
-              <p className="mt-3 text-[#cfc7e4] dark:text-muted">
-                PayStream is a simulation, but its safeguards are the ones a real payment
-                service needs.
-              </p>
-            </div>
-            <ul className="grid gap-4">
-              {SECURITY.map((line) => (
-                <li key={line} className="flex gap-3">
-                  <Check className="mt-1 size-4 shrink-0 text-[#c4b5fd] dark:text-flow" aria-hidden />
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </section>
       </main>
-
-      <footer className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-6 px-5 py-10 text-sm text-muted sm:px-8">
-        <div className="flex items-center gap-3">
-          <Logo />
-          <span>Simulated payments. No real money moves.</span>
+      <footer className="border-t border-line bg-void/60">
+        <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-6 px-5 py-10 text-sm text-muted sm:px-8">
+          <div className="flex flex-wrap items-center gap-3">
+            <Logo className="text-ink" />
+            <span>Simulated payments. No real money moves.</span>
+          </div>
+          <nav aria-label="Footer" className="flex flex-wrap gap-5">
+            <a href="/checkout.html" className="hover:text-ink">Demo shop</a>
+            <a href="/docs" className="hover:text-ink">API documentation</a>
+            <a href={REPO} className="hover:text-ink" rel="noreferrer" target="_blank">Source code</a>
+          </nav>
         </div>
-        <nav aria-label="Footer" className="flex flex-wrap gap-5">
-          <a href="/checkout.html" className="hover:text-ink">Demo shop</a>
-          <a href="/docs" className="hover:text-ink">API documentation</a>
-          <a href={REPO} className="hover:text-ink" rel="noreferrer" target="_blank">Source code</a>
-        </nav>
       </footer>
     </div>
   );
