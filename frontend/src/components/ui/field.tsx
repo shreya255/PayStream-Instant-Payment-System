@@ -3,7 +3,7 @@ import { type ComponentProps, type ReactNode, useId } from "react";
 import { cn } from "@/lib/utils";
 
 const control =
-  "w-full rounded-[10px] border border-line-strong bg-surface px-3 text-ink placeholder:text-muted/80 transition-colors focus-visible:border-flow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flow/25 disabled:opacity-60 aria-invalid:border-risk aria-invalid:ring-risk/20";
+  "w-full rounded-[11px] border border-line-strong bg-paper px-3 shadow-[inset_0_2px_6px_rgb(0_0_0/0.45)] text-ink placeholder:text-muted/80 transition-colors focus-visible:border-flow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-flow/25 disabled:opacity-60 aria-invalid:border-risk aria-invalid:ring-risk/20";
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input className={cn(control, "h-10", className)} {...props} />;

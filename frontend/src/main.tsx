@@ -8,7 +8,7 @@ import { App } from "./App";
 import { TooltipProvider } from "./components/ui/misc";
 import { ApiError } from "./lib/api";
 import { AuthProvider } from "./lib/auth";
-import { ThemeProvider, useTheme } from "./lib/theme";
+import { installPointerLight } from "./components/fx/pointer";
 import "./index.css";
 
 const queryClient = new QueryClient({
@@ -23,10 +23,9 @@ const queryClient = new QueryClient({
 });
 
 function ThemedToaster() {
-  const { resolved } = useTheme();
   return (
     <Toaster
-      theme={resolved}
+      theme="dark"
       position="top-center"
       closeButton
       toastOptions={{ className: "font-sans" }}
@@ -53,9 +52,10 @@ window.addEventListener("vite:preloadError", (event) => {
   window.location.reload();
 });
 
+installPointerLight();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <AuthProvider>
           <TooltipProvider delayDuration={200}>
@@ -68,6 +68,5 @@ createRoot(document.getElementById("root")!).render(
           <ThemedToaster />
         </AuthProvider>
       </QueryClientProvider>
-    </ThemeProvider>
   </StrictMode>,
 );

@@ -29,7 +29,7 @@ export const statusLabel = (s: TxnStatus) => STATUS[s].label;
 export function StatusBadge({ status, className }: { status: TxnStatus; className?: string }) {
   const { label, icon: Icon, tone } = STATUS[status];
   return (
-    <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[13px] font-medium", tone, className)}>
+    <span className={cn("inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[13px] font-medium", tone, className)}>
       <Icon className="size-3.5" aria-hidden />
       {label}
     </span>

@@ -1,78 +1,59 @@
 @import "tailwindcss";
 @import "tw-animate-css";
-@import "@fontsource-variable/bricolage-grotesque/opsz.css";
+@import "@fontsource-variable/space-grotesk";
+@import "@fontsource-variable/inter";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
-  PayStream tokens. Lavender paper, deep ink, one violet for action.
-  Status colours each pair with an icon and a word, never colour alone.
+  PayStream tokens: layered blacks, one hot orange for action, amber for its counterpart.
+  Dark only. Status colours always come with an icon and a word, never colour alone.
 */
 :root {
-  --paper: #f3f0fb;
-  --surface: #ffffff;
-  --surface-2: #f8f6fd;
-  --line: #e4dff2;
-  --line-strong: #cfc7e4;
-  --ink: #2a2147;
-  --muted: #6b6485;
-  --flow: #6b50c8;
-  --flow-hover: #5b41b6;
-  --flow-ink: #ffffff;
-  --flow-soft: #ece6fb;
-  --ok: #1f7a4d;
-  --ok-soft: #e3f3ea;
-  --wait: #8a5c05;
-  --wait-mark: #b97c0b;
-  --wait-soft: #fbf1dc;
-  --back: #56627a;
-  --back-soft: #e9ecf2;
-  --risk: #b4364a;
-  --risk-soft: #f9e5e8;
-  /* Charts: validated pair (CVD and contrast) on the light surface. */
-  --chart-in: #6b50c8;
-  --chart-out: #e0702e;
-  --chart-grid: #ece8f5;
-  --chart-axis: #c9c2db;
-  --ring: #6b50c8;
-  color-scheme: light;
-}
-
-.dark {
-  --paper: #14111d;
-  --surface: #1d1929;
-  --surface-2: #252036;
-  --line: #342d48;
-  --line-strong: #4a4163;
-  --ink: #ece8f6;
-  --muted: #a49dbb;
-  --flow: #a08cf0;
-  --flow-hover: #b3a2f4;
-  --flow-ink: #14111d;
-  --flow-soft: #2c2547;
-  --ok: #5fcf95;
-  --ok-soft: #173327;
-  --wait: #e7b54a;
-  --wait-mark: #e0a83a;
-  --wait-soft: #332712;
-  --back: #a9b3c7;
-  --back-soft: #252a36;
-  --risk: #f0828f;
-  --risk-soft: #3a1c23;
-  /* Validated separately against the dark surface. */
-  --chart-in: #9d88f0;
-  --chart-out: #e0782f;
-  --chart-grid: #2b2540;
-  --chart-axis: #463d5e;
-  --ring: #a08cf0;
+  --void: #050505;
+  --paper: #0a0a0a;
+  --surface: #121212;
+  --surface-2: #1a1a1a;
+  --surface-3: #232221;
+  --line: #242322;
+  --line-strong: #393633;
+  --ink: #f5f5f5;
+  --muted: #9c9a97;
+  --flow: #ff6a13;
+  --flow-hover: #ff8433;
+  --flow-ink: #0a0502;
+  --flow-soft: #2a1509;
+  --electric: #ff5500;
+  --vibrant: #ff7a00;
+  --amber: #ffb347;
+  --ok: #4fd597;
+  --ok-soft: #0f2a1e;
+  --wait: #ffc468;
+  --wait-mark: #ffb347;
+  --wait-soft: #2b1f0c;
+  --back: #b9b4ae;
+  --back-soft: #22201e;
+  --risk: #ff6b6f;
+  --risk-soft: #331315;
+  /* Charts: amber in, electric orange out. Checked for contrast and colour-blind separation on --surface. */
+  --chart-in: #ffb347;
+  --chart-out: #ff5500;
+  --chart-grid: #1f1e1d;
+  --chart-axis: #45413d;
+  --ring: #ffb347;
+  --shadow: 0 30px 60px -30px rgb(0 0 0 / 0.9);
+  --display: "Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
   color-scheme: dark;
 }
 
 @theme inline {
-  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-void: var(--void);
   --color-paper: var(--paper);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-ink: var(--ink);
@@ -81,6 +62,8 @@
   --color-flow-hover: var(--flow-hover);
   --color-flow-ink: var(--flow-ink);
   --color-flow-soft: var(--flow-soft);
+  --color-electric: var(--electric);
+  --color-amber: var(--amber);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-wait: var(--wait);
@@ -91,29 +74,136 @@
   --color-risk: var(--risk);
   --color-risk-soft: var(--risk-soft);
   --color-ring: var(--ring);
-  --radius-card: 14px;
+  --radius-card: 18px;
 }
 
 @layer base {
   html {
-    background: var(--paper);
+    background: var(--void);
   }
   body {
-    @apply bg-paper text-ink font-sans antialiased;
+    @apply text-ink font-sans antialiased;
+    background: transparent;
     font-size: 15px;
     line-height: 1.55;
-    font-optical-sizing: auto;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--display);
+    letter-spacing: -0.02em;
   }
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
   }
   ::selection {
-    background: var(--flow-soft);
+    background: var(--electric);
+    color: var(--void);
   }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #393633 transparent;
+  }
+}
+
+@layer components {
+  /* A raised surface: a lit top edge and a slight fall-off, so blacks separate without borders shouting. */
+  .plate {
+    position: relative;
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, #171615 0%, var(--surface) 38%, #0e0e0e 100%);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.045),
+      var(--shadow);
+  }
+  /* Light that follows the cursor. --mx/--my are set by one shared listener (fx/pointer.ts). */
+  .lit::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s;
+    background: radial-gradient(420px circle at var(--mx, 50%) var(--my, 0%), rgb(255 106 19 / 0.11), transparent 65%);
+  }
+  .lit[data-lit]::before {
+    opacity: 1;
+  }
+  .display {
+    font-family: var(--display);
+    letter-spacing: -0.035em;
+  }
+  .molten {
+    background: linear-gradient(100deg, #ff5500 10%, #ff7a00 35%, #ffb347 50%, #ff7a00 65%, #ff5500 90%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: molten 9s ease-in-out infinite alternate;
+  }
+  .shimmer {
+    background: linear-gradient(100deg, #1a1918 30%, #2b2826 48%, #1a1918 66%);
+    background-size: 220% 100%;
+    animation: shimmer 1.6s linear infinite;
+  }
+  .grid-lines {
+    background-image:
+      linear-gradient(rgb(255 255 255 / 0.028) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.028) 1px, transparent 1px);
+    background-size: 72px 72px;
+  }
+}
+
+@keyframes molten {
+  from {
+    background-position: 0% 0;
+  }
+  to {
+    background-position: 100% 0;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 120% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@keyframes drift-a {
+  to {
+    transform: translate3d(-9vw, 7vh, 0) scale(1.15);
+  }
+}
+@keyframes drift-b {
+  to {
+    transform: translate3d(10vw, -8vh, 0) scale(0.9);
+  }
+}
+@keyframes float-y {
+  50% {
+    transform: translate3d(0, -9px, 0);
+  }
+}
+@keyframes breathe {
+  50% {
+    transform: scale(1.06);
+    opacity: 0.85;
+  }
+}
+@keyframes sweep {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -28;
   }
 }
 
@@ -127,6 +217,8 @@
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

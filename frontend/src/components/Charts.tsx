@@ -7,7 +7,7 @@ import { Button } from "./ui/button";
 
 /*
   Two series at most, coloured from a pair validated for colour-blind separation and 3:1
-  contrast in both themes (see index.css). Text never takes the series colour.
+  contrast on the dark surface (see index.css). Text never takes the series colour.
 */
 
 const monthLabel = (ym: string) =>
@@ -48,7 +48,7 @@ export function ChartCard({
 }) {
   const [asTable, setAsTable] = useState(false);
   return (
-    <section className="flex flex-col rounded-card border border-line bg-surface p-5">
+    <section className="flex flex-col plate lit rounded-card p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="font-semibold">{title}</h2>
@@ -94,7 +94,7 @@ interface TipRow {
 
 export function TooltipBox({ title, rows, format = formatCents }: { title: string; rows: TipRow[]; format?: (value: number) => string }) {
   return (
-    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-[13px] shadow-[0_10px_30px_-12px_rgba(20,14,40,0.4)]">
+    <div className="rounded-lg border border-line-strong bg-surface-2/95 px-3 py-2 text-[13px] shadow-[0_18px_40px_-14px_rgb(0_0_0/0.9)]">
       <p className="mb-1 text-muted">{title}</p>
       {rows.map((row) => (
         <p key={row.label} className="flex items-center gap-2">

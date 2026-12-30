@@ -1,17 +1,21 @@
-import { ArrowDownLeft, ArrowUpRight, Sparkles } from "lucide-react";
+import { AnimatePresence, motion } from "framer-motion";
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, Sparkles } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { formatWhen } from "@/lib/format";
 import { formatCents } from "@/lib/money";
 import type { Txn } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { SettlementTrack } from "./SettlementTrack";
 import { StatusBadge, UNSUCCESSFUL_STATUSES } from "./Status";
+import { Button } from "./ui/button";
 
 export function TxnIcon({ txn }: { txn: Txn }) {
   const Icon = txn.kind === "TOP_UP" ? Sparkles : txn.direction === "in" ? ArrowDownLeft : ArrowUpRight;
   return (
     <span
       className={cn(
-        "grid size-10 shrink-0 place-items-center rounded-full",
+        "grid size-10 shrink-0 place-items-center rounded-[13px]",
         txn.direction === "in" ? "bg-ok-soft text-ok" : "bg-flow-soft text-flow",
       )}
       aria-hidden
@@ -42,14 +46,12 @@ export function txnTitle(txn: Txn): string {
   return txn.direction === "out" ? `To ${txn.counterparty.name}` : `From ${txn.counterparty.name}`;
 }
 
-/** A row in a list of transactions. The whole row links to the details. */
+/** A row in a list of payments. It opens in place to show where the money is. */
 export function TxnRow({ txn }: { txn: Txn }) {
+  const [open, setOpen] = useState(false);
   return (
-    <li>
-      <Link
-        to={`/transactions/${txn.id}`}
-        className="flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2"
-      >
+    <motion.li layout="position" initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} className={cn("rounded-2xl border transition-colors", open ? "border-line-strong bg-surface-2" : "border-transparent")}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="group flex w-full items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition-colors hover:bg-surface-2">
         <TxnIcon txn={txn} />
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{txnTitle(txn)}</span>
@@ -62,7 +64,23 @@ export function TxnRow({ txn }: { txn: Txn }) {
           <TxnAmount txn={txn} />
           {txn.status !== "COMPLETED" && <StatusBadge status={txn.status} />}
         </span>
-      </Link>
-    </li>
+        <ChevronDown className={cn("size-4 shrink-0 text-muted transition-transform duration-300", open && "rotate-180 text-flow")} aria-hidden />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }} className="overflow-hidden">
+            <div className="grid gap-4 px-4 pt-3 pb-4">
+              <SettlementTrack txn={txn} animate />
+              <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+                <span className="tabular text-muted">{txn.reference}</span>
+                <Button asChild size="sm" variant="secondary">
+                  <Link to={`/transactions/${txn.id}`}>View details</Link>
+                </Button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.li>
   );
 }

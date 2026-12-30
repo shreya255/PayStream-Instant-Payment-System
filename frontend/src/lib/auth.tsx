@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { api, onSession, refreshSession, setSession } from "./api";
-import { useTheme } from "./theme";
 import type { Me, TokenOut } from "./types";
 
 type Status = "loading" | "signed-in" | "signed-out";
@@ -23,7 +22,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<Status>("loading");
   const [user, setUser] = useState<Me | null>(null);
   const queryClient = useQueryClient();
-  const { setTheme } = useTheme();
 
   useEffect(
     () =>
@@ -46,9 +44,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     (session: TokenOut) => {
       queryClient.clear();
       setSession(session);
-      setTheme(session.user.theme);
     },
-    [queryClient, setTheme],
+    [queryClient],
   );
 
   const login = useCallback(

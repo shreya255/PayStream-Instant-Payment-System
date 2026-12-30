@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { LogOut, Monitor, Moon, Sun } from "lucide-react";
+import { LogOut } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { useLocation } from "react-router";
 import { toast } from "sonner";
@@ -10,15 +10,13 @@ import { Field, Input } from "@/components/ui/field";
 import { Panel, Switch } from "@/components/ui/misc";
 import { api } from "@/lib/api";
 import { useAuth, useMe } from "@/lib/auth";
-import { useTheme } from "@/lib/theme";
-import type { Me, Theme, TokenOut } from "@/lib/types";
+import type { Me, TokenOut } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SECTIONS = [
   ["profile", "Profile"],
   ["password", "Password"],
   ["pin", "Transaction PIN"],
-  ["appearance", "Appearance"],
   ["notifications", "Notifications"],
   ["sign-out", "Sign out"],
 ] as const;
@@ -38,7 +36,7 @@ function Section({ id, title, description, children }: { id: string; title: stri
 function useProfileUpdate() {
   const { updateUser } = useAuth();
   return useMutation({
-    mutationFn: (body: Partial<Pick<Me, "full_name" | "theme" | "notify_payments" | "notify_security" | "notify_product">>) =>
+    mutationFn: (body: Partial<Pick<Me, "full_name" | "notify_payments" | "notify_security" | "notify_product">>) =>
       api<Me>("/api/v1/me", { method: "PATCH", body }),
     onSuccess: updateUser,
   });
@@ -167,43 +165,6 @@ function PinSection() {
   );
 }
 
-const THEMES: { value: Theme; label: string; icon: typeof Sun }[] = [
-  { value: "system", label: "Match device", icon: Monitor },
-  { value: "light", label: "Light", icon: Sun },
-  { value: "dark", label: "Dark", icon: Moon },
-];
-
-function AppearanceSection() {
-  const { theme, setTheme } = useTheme();
-  const update = useProfileUpdate();
-  const choose = (value: Theme) => {
-    setTheme(value);
-    update.mutate({ theme: value }); // remembered for your other devices
-  };
-  return (
-    <Section id="appearance" title="Appearance">
-      <div role="radiogroup" aria-label="Theme" className="grid max-w-md grid-cols-3 gap-2">
-        {THEMES.map(({ value, label, icon: Icon }) => (
-          <button
-            key={value}
-            type="button"
-            role="radio"
-            aria-checked={theme === value}
-            onClick={() => choose(value)}
-            className={cn(
-              "flex flex-col items-center gap-2 rounded-xl border px-3 py-4 text-sm transition-colors",
-              theme === value ? "border-flow bg-flow-soft font-medium" : "border-line-strong hover:bg-surface-2",
-            )}
-          >
-            <Icon className="size-5" aria-hidden />
-            {label}
-          </button>
-        ))}
-      </div>
-    </Section>
-  );
-}
-
 const NOTIFY = [
   ["notify_payments", "Payments", "Money you send and receive."],
   ["notify_security", "Security", "Sign-ins, password and PIN changes."],
@@ -269,7 +230,6 @@ export default function Settings() {
           <ProfileSection />
           <PasswordSection />
           <PinSection />
-          <AppearanceSection />
           <NotificationsSection />
           <Section id="sign-out" title="Sign out" description="Ends your session on this device.">
             <Button variant="secondary" onClick={signOut}>
