@@ -785,3 +785,8 @@ To repeat it on a temporary server and database:
 
 Partial refunds, payment requests, scheduled payments, email verification and password reset, two-factor
 sign-in, idempotency keys scoped to each user, and a measured run on Oracle.
+
+## Contributors
+
+- [Shreya Rajpoot](https://github.com/shreya255)
+- [R0hithReddyG](https://github.com/R0hithReddyG)
