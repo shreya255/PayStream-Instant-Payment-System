@@ -4,8 +4,80 @@ This file records what has been built, what changed, how it was tested and what 
 resume in a new session.
 
 **Current state:** sign-in and the wallet app, the ledger with reliable payment processing, and fraud
-scoring with money insights and the AI assistant are complete and verified. The web app has since been
-redesigned.
+scoring with money insights and the AI assistant, the redesigned web app, and business payments with
+administration and monitoring are complete. What was not run is listed below.
+
+## Business payments, administration and monitoring
+
+### Completed features
+
+| Area | Delivered |
+|------|-----------|
+| Business payments | Registration, profile, test API keys with rotation, payment links, intents, checkout sessions, hosted checkout, payment history, sales figures, full refunds, settlements |
+| Webhooks | Signed events, retries, delivery log, resend, replay protection, checks against internal addresses |
+| Developer pages | Keys, examples, webhooks, events, failed requests; Python and JavaScript samples |
+| Administration | Overview, people, businesses, suspension; every action authorised and audited |
+| Monitoring | Prometheus metrics, OpenTelemetry tracing, alert rules, Grafana dashboard, `monitoring` Compose profile |
+| Delivery | GitHub Actions (no deployment), Playwright, ESLint, Locust, demo business in the seed data |
+
+Database: migration `0006_merchants` adds the business, key, intent, checkout, webhook and API error tables,
+suspension columns on `users`, and `payment_intent_id` on `transactions`.
+
+### Test results
+
+Measured on 30 December 2026, Windows 11, Python 3.13, Node.js 22, SQLite.
+
+| Check | Result |
+|---|---|
+| Backend tests | 247 passed |
+| Web app unit tests | 41 passed |
+| Browser tests (Playwright, Edge) | 4 passed: the full journey, an uncertain payment reconciled, a payment link paid, a suspension |
+| Ruff, ESLint, type check, production build | Clean |
+| Example integrations | Python and JavaScript clients and receivers run against a real server; both webhooks verified |
+| New pages at 1440 and 390 px | No console errors, no sideways overflow |
+| `npm audit` | 0 vulnerabilities |
+| `pip-audit` | 1: CVE-2026-137940 in Pillow, no fix available, code path not used |
+
+The model was not retrained; its metrics are under "Evaluation" below.
+
+### Performance
+
+20 visitors for 40 seconds; conditions and caveats are in the README.
+
+| Request | Count | Per second | Average ms | P95 ms | P99 ms | Errors |
+|---|---|---|---|---|---|---|
+| GET /api/v1/insights | 61 | 1.5 | 827 | 1200 | 1367 | 0.00% |
+| POST /api/v1/payments | 87 | 2.1 | 2500 | 9500 | 9600 | 0.00% |
+| GET /api/v1/transactions | 472 | 11.5 | 156 | 340 | 530 | 0.00% |
+| GET /api/v1/transactions (filtered) | 140 | 3.4 | 159 | 350 | 600 | 0.00% |
+| GET /api/v1/wallet | 167 | 4.1 | 97 | 230 | 470 | 0.00% |
+| GET /api/v1/wallet/history | 139 | 3.4 | 177 | 390 | 510 | 0.00% |
+| GET /api/v1/wallet/summary | 192 | 4.7 | 126 | 350 | 530 | 0.00% |
+| Aggregated | 1258 | 30.8 | 341 | 1600 | 3100 | 0.00% |
+
+Before the fix described below: 10.2 requests a second overall, P95 9.7 s; payments 2.6 a second.
+
+### Problems found and fixed
+
+- On SQLite every request took the write lock, even reads. Reads now use a snapshot.
+- PIN hashing and fraud scoring held that lock. They no longer do.
+- On Oracle, parallel wrong PINs could have been under-counted. The counter is now read under a row lock.
+- The 0.1 `POST /transfers` needed no PIN and had no rate limit. It now has both.
+- Validation errors repeated what was sent, which could include a PIN.
+- A suspended person's open live connection stayed open. It is now closed.
+- Webhooks tried only the first address of a host, so one with an unreachable IPv6 address never got any.
+
+### Not done or not verified
+
+- **Docker is not installed here.** The images, Compose file, Oracle, a real Kafka broker and Redis, Prometheus,
+  Grafana, Jaeger and the GitHub Actions workflow were written but never run. Only their YAML was parsed.
+- Payment idempotency keys are unique across all users rather than per user.
+- Refunds are full only.
+- In the load test the fraud check held every payment, so the bank step was not measured under load.
+
+### Setup
+
+See "Setup" in [README.md](README.md).
 
 ## Web app redesign
 
@@ -610,14 +682,7 @@ PowerShell API examples were run as written.
 
 ## Planned next
 
-A proposal based on the full specification, to be confirmed before each part starts.
-
-**Payments and merchants**
-- Merchant sandbox: test API keys, payment intents, hosted checkout, signed webhooks with retries.
-- Partial refunds, payment requests, scheduled and recurring payments, transaction limits.
-
-**Operations**
-- Email verification, password reset, optional TOTP, device management.
-- Prometheus, Grafana and OpenTelemetry; Locust load tests with measured results.
-- GitHub Actions, architecture and sequence diagrams, screenshots.
-- An optional Ollama service in Docker Compose.
+- Run the Docker stack, the Oracle tests and the GitHub workflow.
+- Idempotency keys scoped to each user; partial refunds.
+- Payment requests, scheduled payments, transaction limits.
+- Email verification, password reset, two-factor sign-in.

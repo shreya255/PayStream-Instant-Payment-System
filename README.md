@@ -1,5 +1,7 @@
 # PayStream AI
 
+![The PayStream AI landing page, with a 3D wallet card](docs/screenshots/landing.webp)
+
 PayStream AI is a simulated instant payment platform: a FastAPI and SQLAlchemy 2 backend (Oracle Database
 in production, SQLite locally) with a React web app. People sign up, get a wallet and a handle, and pay
 each other by handle or QR code.
@@ -17,8 +19,66 @@ see where their money goes on an Insights page with categories and budgets, and 
 assistant about their own account. It runs on a free local model through Ollama, can only read, and
 checks every figure in its answer against the data.
 
+**The problem.** Instant payments fail in awkward ways: a bank answers late, a phone retries, two payments race
+for the same balance, an event is lost. Each can lose or duplicate money. PayStream shows how to stay
+correct through all of them, and proves it with tests.
+
 **No real money moves.** Balances are simulated, the bank is simulated, and the app never asks for card
 or bank details. Progress and measured results are in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+
+A five-minute tour is in [DEMO_SCRIPT.md](DEMO_SCRIPT.md).
+
+## Screenshots
+
+Taken from the app running locally with its demo data. Every name, balance and payment is simulated.
+
+### Dashboard
+
+Balance history, spending by category, a health score and quick actions.
+
+![Dashboard with the wallet card, balance history and spending](docs/screenshots/dashboard.webp)
+
+### Assistant
+
+An answer from `qwen2.5:3b` running locally, with its figures checked against the account's data.
+
+![The assistant answering how much was spent this month](docs/screenshots/assistant.webp)
+
+### Fraud monitoring
+
+For admins and fraud analysts. Each case shows what raised its score.
+
+| Overview | One case |
+|----------|----------|
+| ![Fraud monitoring with a risk radar and the riskiest held payment](docs/screenshots/fraud-monitoring.webp) | ![A held payment scored 92, with the reasons behind the score](docs/screenshots/fraud-case.webp) |
+
+### Payments and money
+
+| Send money | Transactions |
+|------------|--------------|
+| ![Reviewing a payment before confirming it with the PIN](docs/screenshots/send.webp) | ![Transactions, with one payment opened to show its progress](docs/screenshots/transactions.webp) |
+
+| Insights | Money flow |
+|----------|------------|
+| ![Insights for one month, with unusual spending pointed out](docs/screenshots/insights.webp) | ![The dashboard's money flow view](docs/screenshots/money-flow.webp) |
+
+### Business, checkout and administration
+
+| My business | Checkout |
+|----------|------------|
+| ![A demo business with its daily sales](docs/screenshots/business.webp) | ![The hosted checkout, marked Test mode](docs/screenshots/checkout.webp) |
+
+| Developers | Operations |
+|----------|------------|
+| ![The developer page with example requests](docs/screenshots/developers.webp) | ![The administrator's overview](docs/screenshots/admin.webp) |
+
+### On a phone
+
+<p>
+  <img src="docs/screenshots/phone-dashboard.webp" width="32%" alt="Dashboard on a phone">
+  <img src="docs/screenshots/phone-send.webp" width="32%" alt="Send money on a phone">
+  <img src="docs/screenshots/phone-transactions.webp" width="32%" alt="Transactions on a phone">
+</p>
 
 ## What you can do
 
@@ -39,11 +99,92 @@ or bank details. Progress and measured results are in [IMPLEMENTATION_PLAN.md](I
 | Assistant | Ask about your balance, spending, budgets, failed or suspicious payments, in plain words. Answers stream in, with cards linking to the payments. It can't move money. |
 | Notifications | Live alerts for payments sent, received, waiting on the bank, returned, refunded and flagged; unread count, history, mark as read or unread |
 | Beneficiaries | Save, rename and remove payees; recently paid people are suggested |
+| My business | Open a business account, make payment links, see sales, refund customers, settle to your wallet |
+| Developers | Test API keys, example requests, webhooks with delivery history and resend, failed requests |
 | Settings | Name, password, PIN, notification choices |
 | Fraud monitoring (admins and fraud analysts) | Payments scored and flagged, score distribution, daily trend, the held queue, each case with its reasons and history, approve or reject, the model's measured metrics |
-| Operations (admins) | Reconciliation queue with counts, "Check with bank" and manual resolution with evidence; each payment's journals and bank checks; ledger verification; event delivery failures with retry; background job status; the audit log |
+| Operations (admins) | Platform overview; people and businesses with suspension; reconciliation queue with counts, "Check with bank" and manual resolution with evidence; each payment's journals and bank checks; ledger verification; event delivery failures with retry; background job status; the audit log |
 
 There is also a demo shop at `/checkout.html` that hands its payment over to PayStream.
+
+## Technology
+
+| Part | Built with |
+|---|---|
+| Web app | React 19, TypeScript, Vite, Tailwind CSS, Radix UI, TanStack Query, Recharts, Framer Motion, three.js |
+| API | Python, FastAPI, SQLAlchemy 2, Pydantic, Alembic, WebSockets |
+| Data and events | Oracle or SQLite, Redis, Apache Kafka, Celery |
+| Fraud and AI | XGBoost, scikit-learn, SHAP, LangGraph, Ollama |
+| Quality and operations | Pytest, Vitest, Playwright, Locust, Ruff, ESLint, Docker Compose, GitHub Actions, Prometheus, Grafana, OpenTelemetry |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B["Web app<br/>React"] -->|"REST, WebSocket"| API
+    S["A shop's server"] -->|"test API key"| API
+    subgraph APP["FastAPI (one image)"]
+      API["API"] --> SVC["Services: payments, ledger,<br/>fraud, gateway, insights"]
+      API --> AG["LangGraph assistant<br/>read-only tools"]
+      SVC --> ML["XGBoost +<br/>Isolation Forest"]
+    end
+    AG -.-> OL["Ollama (optional)"]
+    SVC --> DB[("Oracle, or<br/>SQLite locally")]
+    SVC --> BANK["Simulated bank"]
+    API --> R[("Redis<br/>or memory")]
+    W["Background jobs<br/>Celery or in-process"] --> DB
+    W -->|outbox| K[["Kafka or<br/>in-process bus"]] --> C["Consumers"] --> DB
+    W -->|"signed webhooks"| S
+    P["Prometheus, Grafana,<br/>Jaeger (optional)"] -.-> API
+```
+
+The reasons behind it, the ledger, events, Redis and the code layout are in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+### Main tables
+
+```mermaid
+erDiagram
+    users ||--o| accounts : "has a wallet"
+    users ||--o| merchants : "may own"
+    merchants ||--|| accounts : "has a business wallet"
+    accounts ||--o{ transactions : "pays or receives"
+    transactions ||--o{ transaction_events : "status history"
+    transactions ||--o{ journals : "recorded as"
+    journals ||--|{ ledger_entries : "debits = credits"
+    accounts ||--o{ ledger_accounts : "available, reserved"
+    ledger_accounts ||--o{ ledger_entries : ""
+    transactions ||--o| risk_assessments : "scored once"
+    transactions ||--o{ fraud_reviews : "decisions"
+    merchants ||--o{ api_keys : "SHA-256 only"
+    merchants ||--o{ payment_links : ""
+    merchants ||--o{ payment_intents : ""
+    payment_intents ||--o{ checkout_sessions : ""
+    payment_intents |o--o{ transactions : "tries to pay"
+    merchants ||--o{ webhook_endpoints : ""
+    merchants ||--o{ webhook_events : ""
+    webhook_events ||--o{ webhook_deliveries : ""
+    webhook_endpoints ||--o{ webhook_deliveries : ""
+    users ||--o{ notifications : ""
+    users ||--o{ budgets : ""
+```
+
+### Events
+
+```mermaid
+flowchart LR
+    API["API request<br/>(one DB transaction)"] -->|"status, journal,<br/>outbox row"| DB[("Database")]
+    DB --> PUB["Outbox publisher<br/>(job)"]
+    PUB -->|"EVENT_BUS=memory"| MEM["In-process bus"]
+    PUB -->|"EVENT_BUS=kafka"| K[["Kafka topics"]]
+    MEM --> C["Consumers:<br/>notifier, delivery,<br/>reconciliation-scheduler"]
+    K --> C
+    C -->|"notification rows,<br/>processed_events"| DB
+    C -->|"Redis pub/sub"| WS["WebSocket in<br/>every API process"]
+    WS --> B["Browser: toast,<br/>unread count, refetch"]
+    C -. "after 3 failures" .-> DLQ["dead_letters table<br/>+ topic.dlq"]
+```
+
+Events are saved with the change they describe and published afterwards, so payments never wait for Kafka.
 
 ## How a payment works
 
@@ -148,51 +289,6 @@ Any other amount goes through at once (or hangs with probability `BANK_TIMEOUT_R
 bank's records are a table of their own (`sim_bank_payments`), written in the bank's own transactions, so
 they survive restarts.
 
-### The double-entry ledger
-
-Every movement of money is one journal of balanced ledger entries: debits equal credits, or nothing is
-written. Each wallet has two ledger accounts, AVAILABLE and RESERVED. Two system accounts back them:
-CASH (the simulated pooled funds) and SETTLEMENT (money passing through the bank). At all times
-CASH + SETTLEMENT equals the sum of every wallet.
-
-| Journal | When | Entries |
-|---------|------|---------|
-| `RESERVE` | Payment accepted | Dr sender available, Cr sender reserved |
-| `SETTLE` | Payment completed | Dr sender reserved, Cr settlement; Dr settlement, Cr receiver available |
-| `RELEASE` | Failed or cancelled (undoes `RESERVE`) | Dr sender reserved, Cr sender available |
-| `REFUND_HOLD` | Refund started | Dr receiver available, Cr receiver reserved |
-| `REFUND` | Refund done (undoes `SETTLE`) | Dr receiver reserved, Cr sender available |
-| `OPENING` | Wallet's ledger opened (and demo funds) | Dr cash, Cr wallet available |
-
-- **Immutable.** Journals and entries are never updated or deleted, enforced in the ORM and by database
-  triggers. Mistakes are undone with compensating journals that point at the journal they reverse.
-- **Posted once.** Each journal's reference is the payment's reference plus the step
-  (`PS-00000042:SETTLE`) and is unique, so two workers can't post the same step twice.
-- **Consistent.** Entries, ledger balances and the wallet's balance columns are written in the same
-  database transaction. `CHECK` constraints stop any wallet balance, available or reserved, from going
-  negative.
-- **Verifiable.** `GET /api/v1/admin/ledger/verify` (the Ledger tab) recomputes every balance from the
-  entries and reports any journal that doesn't balance or balance that doesn't match.
-
-### What each guarantee protects against
-
-| Problem | What PayStream does |
-|---------|---------------------|
-| A double click or a network retry pays twice | Every payment carries an `Idempotency-Key`. The web app keeps the same key while the details are unchanged, and a repeated key returns the first result. |
-| Two payments at once spend the same money | `SELECT ... FOR UPDATE` locks the sender's wallet row; `CHECK` constraints on the balances back it up. Balance updates touch rows in ascending id order, so two payments between the same wallets queue instead of deadlocking, and a deadlock or lock timeout the database reports is retried. |
-| The bank's answer is lost | The bank is asked before any release. Unanswered payments stay reserved until reconciliation learns the outcome. |
-| Two reconciliations of one payment | The transaction row is locked and the journal reference is unique, so only one of them settles or releases |
-| The API crashes mid-payment | Stuck payments are found and finished by the reconciliation worker |
-| The event bus is down | Payments don't wait for it. Events are saved in the outbox in the payment's own commit and published later. |
-| An event arrives twice | Every consumer records the event IDs it has processed, in the same commit as its work, and skips repeats |
-| Someone else's phone sends money | Payments need the account's transaction PIN; five wrong tries pause payments for 15 minutes |
-
-Between reserving and settling, every payment is scored by the fraud check (see [Fraud scoring](#fraud-scoring)).
-A held payment stays reserved, so the ledger and the guarantees above don't change.
-
-All money is stored and computed as integer cents, in the API and in the web app. Floating point is never
-used for an amount.
-
 ## Fraud scoring
 
 Every outgoing payment is scored from 0 to 100 after its money is reserved and before the bank sees it.
@@ -246,6 +342,40 @@ These numbers describe the simulated patterns only. They say nothing about real-
 evaluation is in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) and on the model card in Fraud
 monitoring.
 
+## Business payments (sandbox)
+
+Anyone can open one business account, with its own wallet, under **My business**. It takes money through
+payment links or its own site.
+
+```mermaid
+sequenceDiagram
+    participant Shop as Shop's server
+    participant PS as PayStream
+    participant C as Customer
+    Shop->>PS: POST /gateway/checkout_sessions (test key, Idempotency-Key)
+    PS-->>Shop: checkout url
+    Shop->>C: redirect
+    C->>PS: signs in, confirms with their PIN
+    PS->>PS: ordinary payment: fraud check, ledger, bank
+    PS-->>C: Paid, or Not confirmed yet
+    PS->>Shop: payment.completed (signed webhook, retried)
+    Shop->>Shop: check signature, skip repeats, ship
+```
+
+- **An intent is paid once.** It moves from `requires_payment` to `processing` to `succeeded` (then perhaps
+  `refunded`) in the same database transaction as the payment itself.
+- **Test keys** look like `sk_test_...`, are shown once and stored as SHA-256. Rotating one keeps the old key
+  working for 24 hours. There are no live keys, and nothing ever asks for a card number.
+- **Webhooks** (`payment.completed`, `payment.failed`, `payment.refunded`, `fraud.detected`) carry
+  `PayStream-Signature: t=<time>,v1=<HMAC-SHA256>` and an event ID. A failed delivery is retried after 30 s,
+  2 min, 10 min, 30 min, 2 h and 6 h. Receivers refuse signatures older than 5 minutes and skip repeated IDs.
+- **Webhook addresses are checked before every request:** `https` on port 443 or 8443, every resolved
+  address public, the connection made to a checked address, no redirects, 8 seconds at most.
+- **Refunds** return the full amount from the business wallet. **Settlements** move sales to the owner's wallet.
+
+Working clients and webhook receivers, with no packages to install, are in [examples/python](examples/python)
+and [examples/javascript](examples/javascript).
+
 ## Money insights
 
 Payments are put in categories automatically. In order: your own choice for that payment, your rule for
@@ -292,72 +422,18 @@ flowchart LR
 - **History.** Conversations are saved for their owner, who can delete them, and are never written to
   the logs. Answers stream in, with cards that show the figures and link to the payments.
 
-## Events, background jobs and live notifications
+## Administration and monitoring
 
-```mermaid
-flowchart LR
-    API["API request<br/>(one DB transaction)"] -->|"status, journal,<br/>outbox row"| DB[("Database")]
-    DB --> PUB["Outbox publisher<br/>(job)"]
-    PUB -->|"EVENT_BUS=memory"| MEM["In-process bus"]
-    PUB -->|"EVENT_BUS=kafka"| K[["Kafka topics"]]
-    MEM --> C["Consumers:<br/>notifier, delivery,<br/>reconciliation-scheduler"]
-    K --> C
-    C -->|"notification rows,<br/>processed_events"| DB
-    C -->|"Redis pub/sub"| WS["WebSocket in<br/>every API process"]
-    WS --> B["Browser: toast,<br/>unread count, refetch"]
-    C -. "after 3 failures" .-> DLQ["dead_letters table<br/>+ topic.dlq"]
-```
+Administrators see totals, the health of each part and what needs a look, and can suspend people and
+businesses, reconcile payments, review fraud cases, verify the ledger and read the audit log. Suspending needs
+a reason, is audited, signs the person out everywhere, and stops payments from and to them.
 
-| Topic | Published when |
-|-------|----------------|
-| `payment.initiated` | A payment is accepted and its money reserved |
-| `payment.completed` | A payment completes |
-| `payment.failed` | A payment fails or is cancelled |
-| `payment.reversed` | A failed payment's hold is released, or a payment is refunded |
-| `fraud.detected` | The fraud check scores a payment medium or above |
-| `notification.requested` | A notification is created (for email delivery) |
-| `reconciliation.requested` | A payment becomes `UNKNOWN` |
+`/metrics` serves Prometheus metrics: request latency and errors by route, payments by status, fraud flags,
+reconciliation and outbox backlogs, webhook deliveries, job failures, database and Redis health. It is open in
+development; elsewhere it needs `METRICS_TOKEN`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to send OpenTelemetry traces.
+The `monitoring` Compose profile adds Prometheus with alert rules, a ready-made Grafana dashboard and Jaeger.
 
-- **Transactional outbox.** An event is a row in `outbox_events`, written in the same commit as the change
-  it describes. A publisher job sends unpublished rows in order, with exponential backoff while the bus is
-  down, and parks a row after 12 failed attempts. Every event carries an ID, a schema version and the
-  request's correlation ID, and is validated against its schema before it is saved.
-- **At-least-once delivery, idempotent consumers.** A consumer may see an event more than once; it records
-  each event ID in `processed_events` in the same commit as its work and skips repeats. That makes the
-  database effects happen once, but it is not exactly-once processing: an email copy could repeat. A
-  consumer that fails 3 times sends the event to `dead_letters` (and the topic's `.dlq` on Kafka), which
-  admins can retry from the Operations page; a job also retries them with backoff.
-- **Money never depends on the bus.** Payments, the ledger and reconciliation read and write only the
-  database. With Kafka down, payments complete and events wait in the outbox (tested).
-- **Background jobs** (`app/jobs.py`): publish the outbox, reconcile due payments, retry dead letters,
-  deliver email copies of notifications, and maintenance (removes expired refresh tokens and old
-  processed-event records; never money or history).
-  Each job takes a Redis lock, so running it twice at once is harmless. Locally they run on threads inside
-  the API; in Docker, Celery runs them (`app/worker.py`), with retries and backoff.
-- **Live notifications.** The web app opens a WebSocket with a single-use, 30-second ticket (never the
-  access token, which would end up in logs). A new notification shows as a toast and refreshes the
-  balances and lists it affects. Across several API processes, Redis pub/sub carries each notification to
-  whichever process holds the person's socket.
-
-### Redis
-
-Redis holds short-lived state only, and never a balance: balances are read from the database, under a row
-lock, for every payment.
-
-| Use | Keys and lifetime |
-|-----|-------------------|
-| Rate limits | `paystream:rl:{action}:{hash}`, a sliding window per action (table below) |
-| Signed-out sessions | A sign-out ends that session's access tokens at once; a password change ends all of them |
-| WebSocket tickets | Single use, 30 seconds |
-| Dashboard summary cache | 30 seconds, dropped as soon as a payment touches the wallet |
-| Job locks and last-run status | Held while a job runs; status kept for a day |
-| Live notifications | Pub/sub channel between API processes |
-
-Without `REDIS_URL` (the local default) the same features run in memory, which is right for one API
-process. If Redis is configured but stops answering, PayStream falls back to memory, logs a warning and
-reports `store: down` in `/health/ready`.
-
-## Sign-in and security
+## Security
 
 - Passwords and PINs are hashed with Argon2. Five wrong passwords lock sign-in for 15 minutes.
 - Signing in returns a 15-minute access token, which the web app keeps in memory only, and sets a refresh
@@ -370,6 +446,9 @@ reports `store: down` in `/health/ready`.
 - Rate limits per action, in Redis, answered with `429` and `Retry-After`: sign-in 10 a minute per address
   and email, registration 5 per 10 minutes, token refresh 60 a minute, payments 30 a minute, demo funds and
   refunds 10 a minute, WebSocket tickets 30 a minute.
+- Wrong PINs are counted under the account's row lock, so parallel guesses gain nothing.
+- API keys are stored as SHA-256 and webhook secrets are derived, not stored. Validation errors never repeat
+  what was sent.
 - An audit log records sign-ins (successful, failed and locked), registrations, sign-outs, password and
   PIN changes, wrong PINs, payments, refunds, demo funds, admin checks, resolutions and retries, and
   refused admin requests, with who, the address, the outcome and the request ID. Details never include
@@ -485,6 +564,18 @@ $env:SMTP_HOST = "mailpit"; docker compose --profile mail up --build
 adds Mailpit, which catches email copies of notifications at http://localhost:8025.
 
 ```powershell
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://jaeger:4318"; docker compose --profile monitoring up --build
+```
+
+adds Prometheus (http://localhost:9090), Grafana (http://localhost:3000) and Jaeger (http://localhost:16686).
+
+```powershell
+$env:OLLAMA_BASE_URL = "http://ollama:11434"; docker compose --profile ollama up --build
+```
+
+runs the assistant's model in Docker, downloading about 2 GB once.
+
+```powershell
 docker compose --profile dev up web-dev
 ```
 
@@ -524,6 +615,10 @@ On first start the seed also sends nine payments through the live fraud check, s
 real scores: a coffee, a lunch, then seven $25.00 gift card purchases by Bob from a device he has never
 used, at `@gifthub`, a demo shop. The model decides what happens to them; with the bundle in this
 repository the last two are held (one for a timed hold, one for an analyst). Alice and Bob have budgets.
+
+Carol owns a demo business, **Harbor Books (demo shop)** (`@harborbooks`), with two payment links and eight
+sales: six paid, one refunded, one left unpaid. The sample data comes from `app/seed.py`, which adds only what
+is missing. For a clean start, stop the app, delete `paystream.db` and start it again.
 
 ## Configuration
 
@@ -575,6 +670,12 @@ development.
 | `DEMO_TOPUP_MAX_CENTS` | `100000` | Largest single "Add demo funds" ($1,000) |
 | `SEED_DEMO_DATA` | `true` | Development only: create the demo users and payments |
 | `DEMO_PASSWORD` | `paystream-demo-1` | Development only: the demo users' password |
+| `PUBLIC_URL` | `http://localhost:8000` | Start of checkout and payment-link addresses |
+| `WEBHOOK_SIGNING_KEY` | a development key | Derives webhook secrets. Required outside development. |
+| `WEBHOOK_LOCAL_HOSTS` | unset | Development only: `host:port` webhooks may reach although not public |
+| `METRICS_TOKEN` | unset | Bearer token for `/metrics`; outside development, metrics are off without it |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Where to send traces. Unset: tracing off |
+| `TRANSFERS_REQUIRE_PIN` | `true` | Whether the 0.1 `POST /transfers` needs a PIN |
 | `TEST_DATABASE_URL` | unset | Tests only: run the suite against this database |
 
 To set one for a local run, assign it in the same PowerShell window before starting the server:
@@ -589,156 +690,16 @@ excludes it.
 
 ## API
 
-Interactive documentation is at http://localhost:8000/docs. All amounts are integer cents, and all times
-are UTC. Every error has the same shape: `detail` as before (a message, or FastAPI's list of field
-errors), plus `error` with a stable code, a readable message and the request ID to quote to support:
-
-```json
-{"detail": "Your balance is too low for this payment.", "error": {"code": "invalid_request", "message": "Your balance is too low for this payment.", "request_id": "3f2c9e0a51d84b6e9a7d0c4f2e81b5a3"}}
-```
-
-Sign in and keep the access token, in PowerShell:
-
-```powershell
-$login = Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/auth/login -ContentType "application/json" -Body '{"email":"alice@demo.example.com","password":"paystream-demo-1"}'
-$auth = @{ Authorization = "Bearer $($login.access_token)" }
-```
-
-Check the wallet, then send $25.00 to `@bob`. Run the payment twice: the second time nothing is charged
-and the original payment comes back.
-
-```powershell
-Invoke-RestMethod -Uri http://localhost:8000/api/v1/wallet -Headers $auth
-```
-
-```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/v1/payments -Headers ($auth + @{"Idempotency-Key"="readme-1"}) -ContentType "application/json" -Body '{"to_handle":"bob","amount_cents":2500,"description":"Lunch","pin":"1234"}'
-```
-
-| Area | Endpoints |
-|------|-----------|
-| Sign-in | `POST /api/v1/auth/register`, `/login`, `/refresh`, `/logout` |
-| Profile | `GET` and `PATCH /api/v1/me`, `POST /api/v1/me/password`, `PUT /api/v1/me/pin` |
-| Wallet | `GET /api/v1/wallet`, `GET /api/v1/wallet/summary`, `/history?range=1d\|1w\|1m\|3m\|1y`, `/activity`, `/health`, `POST /api/v1/wallet/top-up` |
-| Savings goals | `GET` and `POST /api/v1/goals`, `DELETE /api/v1/goals/{id}` |
-| Payments | `GET /api/v1/recipients/{handle}`, `POST /api/v1/payments` |
-| Transactions | `GET /api/v1/transactions` (filters, sorting, pages), `/export.csv`, `/{id}`, `/{id}/timeline`, `/{id}/receipt.pdf`, `POST /{id}/refund` |
-| Beneficiaries | `GET` and `POST /api/v1/beneficiaries`, `PATCH` and `DELETE /api/v1/beneficiaries/{id}`, `GET /api/v1/payees/recent` |
-| Held payments | `POST /api/v1/transactions/{id}/confirm` (with the PIN), `POST /api/v1/transactions/{id}/cancel` |
-| Insights | `GET /api/v1/insights?month=YYYY-MM`, `GET` and `POST /api/v1/categories`, `DELETE /api/v1/categories/{name}`, `GET` and `PUT /api/v1/transactions/{id}/category`, `GET` and `PUT /api/v1/budgets`, `DELETE /api/v1/budgets/{id}` |
-| Assistant | `GET /api/v1/assistant/models`, `GET /api/v1/assistant/conversations`, `GET` and `DELETE /conversations/{id}`, `POST /api/v1/assistant/chat` (Server-Sent Events) |
-| Fraud monitoring (admins and fraud analysts) | `GET /api/v1/fraud/overview`, `/alerts`, `/transactions/{id}`, `POST /transactions/{id}/decision`, `GET /reviews`, `/model` |
-| Notifications | `GET /api/v1/notifications` (pages, unread only), `/unread-count`, `PATCH /{id}`, `POST /read-all`, `POST /ws-ticket`, WebSocket `/ws?ticket=` |
-| Administration | `GET /api/v1/admin/review`, `/reconciliation`, `/transactions/{id}` (journals, checks, bank record), `POST /transactions/{id}/reconcile`, `POST /transactions/{id}/resolve`, `GET /ledger/verify`, `/dead-letters`, `POST /dead-letters/{id}/retry`, `GET /audit`, `/system` |
-| Health | `GET /health/live` (the process is up), `GET /health/ready` (database, Redis, event bus and outbox backlog; `503` when the database or Redis is down) |
-
-`POST /api/v1/payments` and `POST /api/v1/wallet/top-up` need an `Idempotency-Key` header of 1 to 64
-characters.
-
-| Status | Cause |
-|--------|-------|
-| `401` | Not signed in, or the access token expired (refresh it) |
-| `403` | Wrong PIN, or an admin or fraud monitoring endpoint called without that role |
-| `404` | No such handle, or a transaction that isn't yours |
-| `409` | No PIN set yet, a duplicate email, handle or beneficiary, an `Idempotency-Key` reused for a different payment, a payment already refunded, or a payment not waiting on the bank |
-| `422` | Invalid input, insufficient balance (also for a refund the receiver has already spent), or paying yourself |
-| `429` | Rate limit reached, or too many wrong passwords or PINs. `Retry-After` says how many seconds to wait. |
-
-**The 0.1 API** (`POST /transfers`, `GET /transfers/{id}`, `GET /accounts...`, `GET /fraud/flagged`) still
-works for existing clients, with the same request and response shapes, but now needs the same
-`Authorization` header. Users can only send from, and read, their own wallet. Listing all accounts and the
-fraud list are for admins.
-
-## Project structure
-
-```
-app/
-  main.py               FastAPI app: migrations, seeding, jobs, request IDs, error format, health, security headers, web app
-  config.py             Settings from environment variables, checked on startup outside development
-  context.py            The request's correlation ID, for logs, events and journals
-  db.py                 Engine and sessions, deadlock retries, after-commit hooks
-  logging_setup.py      Text or JSON logs, with request IDs
-  migrations.py         Runs Alembic on startup; adopts a 0.1 database without losing data
-  seed.py               Sample accounts, and the development-only demo users and payments
-  jobs.py               Background jobs, their locks and status; runs them in-process when asked
-  worker.py             Celery app and schedule for the same jobs
-  realtime.py           WebSocket connections and Redis pub/sub between API processes
-  api/
-    deps.py             Signed-in user, wallet, admin and analyst checks
-    limits.py           Rate limits
-    v1.py               The /api/v1 endpoints
-    notifications.py    Notification list, read state, WebSocket
-    admin.py            Reconciliation, ledger, dead letters, audit log, system status
-    routes.py           The 0.1 endpoints
-    fraud.py            Fraud monitoring: overview, queues, cases, decisions, model card
-    insights.py         Insights, categories and budgets
-    wealth.py           Balance history, activity, health score, savings goals
-    assistant.py        Assistant chat (streamed), conversations, models
-  assistant/
-    graph.py            The LangGraph workflow: guard, classify, agents, respond, validate
-    tools.py            The read-only tools, scoped to one person
-    intents.py          Question routing by rules, with the model as a fallback
-    guard.py            Refuses money moves, other people, instruction overrides and SQL
-    validate.py         Checks every figure in an answer against the tool data
-    llm.py              Ollama and OpenAI-compatible models, and what is available
-  ml/
-    features.py         The 20 fraud features, the same for training and live payments
-    dataset.py          The synthetic training data
-    train.py            Split, preprocess, oversample, tune, calibrate, evaluate, save
-    model.py            Loads a bundle; scores and explains a payment with SHAP
-  events/
-    schemas.py          Topics and event schemas
-    outbox.py           Writes events in the caller's transaction
-    publisher.py        Publishes the outbox, with backoff
-    bus.py              In-process bus and Kafka producer
-    consumers.py        Idempotent processing, retries, dead letters
-    handlers.py         Notifications, email delivery, reconciliation requests
-    kafka_worker.py     Runs the consumers against Kafka
-  infra/store.py        Redis, or memory: rate limits, sessions, tickets, caches, locks, pub/sub
-  models/               Tables and enums; hooks.py keeps journals and history append-only
-  schemas/__init__.py   Request and response models
-  services/
-    auth.py             Password and PIN hashing, lockouts, access and refresh tokens, session revocation
-    users.py            Registration and handles
-    transfers.py        Idempotency check, wallet row locks, reservation, demo top-ups
-    lifecycle.py        The state machine: allowed changes, history, outbox topics
-    ledger.py           Double-entry journals, posting, verification
-    settlement.py       Bank calls, status checks, reconciliation with backoff, stuck payments, manual resolution
-    bank.py             The simulated bank and its scenarios
-    refunds.py          Refunds as compensating journals
-    notifications.py    Creating and reading notifications
-    audit.py            The audit log, with secrets stripped
-    history.py          Transaction views, timelines, dashboard summary, filters, CSV, PDF receipts
-    risk.py             The fraud check: score, bands, actions, holds, decisions, the rules fallback
-    devices.py          Device ids, stored as keyed hashes
-    insights.py         Categories, budgets, recurring and unusual spending
-    wealth.py           Balance history, daily activity, health score, savings goals
-  static/checkout.html  "Pay with PayStream" demo shop
-alembic/                Migrations (0001: the 0.1 schema, 0002: users and wallets, 0003: ledger and reliability,
-                        0004: fraud scoring, insights and the assistant, 0005: savings goals)
-ml/artifacts/fraud/     Trained model bundles with their metadata and metrics (synthetic data)
-frontend/               React, TypeScript, Tailwind CSS web app (Vite)
-  src/pages/            One file per page
-  src/components/       Layout, design system and shared pieces
-    fx/ three/ viz/     Motion and light, the 3D card and orb (loaded on demand), charts
-    dashboard/ landing/ Dashboard tiles, landing page sections
-  src/lib/              API client, sign-in, live notifications, money and payment-link helpers
-tests/                  pytest suite
-docker-compose.yml      Oracle, Redis, API, Celery; profiles for Kafka, Mailpit and the dev server
-Dockerfile              Builds the web app, then the API image that serves it (also used by the workers)
-.env.example            Settings worth knowing, with notes
-.gitlab-ci.yml          CI: lint, backend tests on SQLite and Oracle, web app checks and build
-```
+Interactive reference: http://localhost:8000/docs while the app runs. A guide with every endpoint, error codes,
+PowerShell examples and webhook signatures is in [docs/API.md](docs/API.md).
 
 ## Running tests
 
-The backend tests use a fresh SQLite file for each test, so the app doesn't need to be running. Redis is
-simulated with `fakeredis` and Kafka with librdkafka's built-in mock cluster, so neither needs to be
-installed. The assistant's tests use a scripted stand-in for the language model, so Ollama isn't
-needed either, and the ML tests train a small model on a small generated dataset.
+The app doesn't need to be running. Redis is simulated with `fakeredis`, Kafka with librdkafka's mock
+cluster, and the assistant's model with a scripted stand-in.
 
 ```powershell
-.venv\Scripts\python -m pytest -q
+.venv\Scripts\python -m pytest -q -n 4
 ```
 
 ```powershell
@@ -746,18 +707,22 @@ needed either, and the ML tests train a small model on a small generated dataset
 ```
 
 ```powershell
-.venv\Scripts\ruff format --check .
-```
-
-The web app's type check and unit tests:
-
-```powershell
-npm --prefix frontend run typecheck
+npm --prefix frontend run lint
 ```
 
 ```powershell
 npm --prefix frontend test
 ```
+
+The browser tests run the main journeys against the built web app and a temporary database, on port 8021
+(use `chrome` instead of `msedge` if you prefer):
+
+```powershell
+$env:E2E_CHANNEL = "msedge"; $env:E2E_PYTHON = "$PWD\.venv\Scripts\python.exe"; npm --prefix frontend run e2e
+```
+
+GitHub Actions ([ci.yml](.github/workflows/ci.yml)) runs linting, all tests, the build, the Docker image build
+and dependency audits. It never deploys. Results are in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 Against Oracle, which is the only run that exercises real `SELECT ... FOR UPDATE` row locks:
 
@@ -769,3 +734,54 @@ Remove-Item Env:TEST_DATABASE_URL
 ```
 
 The Oracle run drops and recreates the tables, which wipes the Docker app's data.
+
+## Performance
+
+Measured on 30 December 2026 on one Windows 11 laptop (12 logical CPUs, 8 GB of memory) with SQLite and one
+server process: 20 simultaneous visitors for 40 seconds, browsing, reading history and paying. The load
+generator ran on the same laptop. Fraud scoring, PIN checks and the ledger were on; rate limits were off.
+
+| Request | Count | Per second | Average ms | P95 ms | P99 ms | Errors |
+|---|---|---|---|---|---|---|
+| GET /api/v1/insights | 61 | 1.5 | 827 | 1200 | 1367 | 0.00% |
+| POST /api/v1/payments | 87 | 2.1 | 2500 | 9500 | 9600 | 0.00% |
+| GET /api/v1/transactions | 472 | 11.5 | 156 | 340 | 530 | 0.00% |
+| GET /api/v1/transactions (filtered) | 140 | 3.4 | 159 | 350 | 600 | 0.00% |
+| GET /api/v1/wallet | 167 | 4.1 | 97 | 230 | 470 | 0.00% |
+| GET /api/v1/wallet/history | 139 | 3.4 | 177 | 390 | 510 | 0.00% |
+| GET /api/v1/wallet/summary | 192 | 4.7 | 126 | 350 | 530 | 0.00% |
+| Aggregated | 1258 | 30.8 | 341 | 1600 | 3100 | 0.00% |
+
+The ledger balanced afterwards. How to read this:
+
+- **Payments are slow under this load.** SQLite allows one writer at a time and a payment makes several short
+  commits. One payment on its own takes about 0.27 s, mostly PIN hashing and fraud scoring. Oracle locks rows
+  instead, but was not measured.
+- **The fraud check held every payment in this run**, because new accounts paying many strangers quickly looks
+  like fraud. So these times cover reserving and scoring, not the bank step.
+- The first run exposed a real problem: reads took SQLite's write lock too. Overall P95 was 9.7 s at 10.2
+  requests a second. Reads no longer take that lock.
+
+To repeat it on a temporary server and database:
+
+```powershell
+.venv\Scripts\python perf\run.py
+```
+
+## Known limitations
+
+- A simulation and a portfolio project, not production-ready software. It has had no outside security review.
+- Docker, Oracle, a real Kafka broker, Redis, Prometheus, Grafana and Jaeger were not run on the development
+  machine, which has no Docker. Their configuration is written; `docker compose up --build` is untested there.
+- The fraud model learned from synthetic data. Its metrics say nothing about real fraud.
+- Idempotency keys for payments are unique across all users, so two people who pick the same key collide:
+  the second gets a `409`. Nothing about the first payment is revealed. Random keys avoid it.
+- Refunds are for the full amount. No payment requests, scheduled payments, password reset or email verification.
+- `pip-audit` reports CVE-2026-137940 in Pillow, which has no fixed release. It needs a crafted image opened with
+  ImageMath; PayStream opens no images (Pillow comes with the PDF library). CI ignores that one advisory.
+- The local model can be slow to start on a small laptop; the assistant then answers from the data without it.
+
+## Future enhancements
+
+Partial refunds, payment requests, scheduled payments, email verification and password reset, two-factor
+sign-in, idempotency keys scoped to each user, and a measured run on Oracle.
