@@ -22,6 +22,10 @@ const Notifications = lazy(() => import("./pages/Notifications"));
 const Insights = lazy(() => import("./pages/Insights"));
 const Assistant = lazy(() => import("./pages/Assistant"));
 const Fraud = lazy(() => import("./pages/Fraud"));
+const Business = lazy(() => import("./pages/Business"));
+const Developers = lazy(() => import("./pages/Developers"));
+const Checkout = lazy(() => import("./pages/Checkout").then((m) => ({ default: m.Checkout })));
+const PaymentLinkPage = lazy(() => import("./pages/Checkout").then((m) => ({ default: m.PaymentLinkPage })));
 
 function PageFallback() {
   return (
@@ -48,6 +52,8 @@ export function App() {
       <Route path="/login" element={<Suspense fallback={null}><Login /></Suspense>} />
       <Route path="/register" element={<GuestOnly><Suspense fallback={null}><Register /></Suspense></GuestOnly>} />
       <Route path="/pay" element={<PayLink />} />
+      <Route path="/checkout/:id" element={<Suspense fallback={null}><Checkout /></Suspense>} />
+      <Route path="/l/:id" element={<Suspense fallback={null}><PaymentLinkPage /></Suspense>} />
       <Route
         element={
           <RequireAuth>
@@ -68,6 +74,8 @@ export function App() {
           ["/insights", <Insights />],
           ["/assistant", <Assistant />],
           ["/fraud", <Fraud />],
+          ["/business", <Business />],
+          ["/developers", <Developers />],
           ["/admin", <Admin />],
         ].map(([path, page]) => (
           <Route key={path as string} path={path as string} element={<Suspense fallback={<PageFallback />}>{page}</Suspense>} />

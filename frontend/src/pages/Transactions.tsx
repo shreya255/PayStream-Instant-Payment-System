@@ -102,6 +102,8 @@ export default function Transactions() {
     if (search.trim() === current) return;
     const timer = setTimeout(() => update({ q: search.trim() || null }), 300);
     return () => clearTimeout(timer);
+    // Only typing starts a search: a filter changed elsewhere must not restart the timer.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
   const filtered = FILTER_KEYS.some((k) => params.get(k));
@@ -197,6 +199,7 @@ export default function Transactions() {
               <option value="">All types</option>
               <option value="TRANSFER">Payments</option>
               <option value="TOP_UP">Demo funds</option>
+              <option value="PAYOUT">Settlements</option>
             </Select>
           </div>
           <div className="grid gap-1">

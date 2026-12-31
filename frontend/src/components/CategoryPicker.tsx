@@ -33,7 +33,7 @@ export function CategoryPicker({ txn }: { txn: Txn }) {
   if (query.isError) return <span className="text-muted">Unavailable</span>;
   const { category, options } = query.data;
   // Money in is always Income or Demo funds: nothing to choose.
-  if (txn.direction === "in" || txn.kind === "TOP_UP") return <>{category}</>;
+  if (txn.direction === "in" || txn.kind !== "TRANSFER") return <>{category}</>;
   return (
     <div className="grid max-w-xs gap-2">
       <label htmlFor={id} className="sr-only">

@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from "framer-motion";
-import { Check, Clock3, Landmark, ShieldAlert, Undo2, Wallet } from "lucide-react";
+import { Check, Clock3, Landmark, ShieldAlert, Store, Undo2, Wallet } from "lucide-react";
 import type { Txn } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -24,6 +24,12 @@ function stops(txn: Txn): Stop[] {
     return [
       { label: "Demo reserve", note: "Simulated funds", tone: "done", icon: Landmark },
       { label: "Your wallet", note: txn.status === "COMPLETED" ? "Added" : "Adding", tone: txn.status === "COMPLETED" ? "done" : "active", icon: Wallet },
+    ];
+  }
+  if (txn.kind === "PAYOUT") {
+    return [
+      { label: "Business wallet", note: txn.sender.name, tone: "done", icon: Store },
+      { label: "Owner's wallet", note: "Settled", tone: "done", icon: Wallet },
     ];
   }
   const reserved: Stop = { label: "Reserved", note: "Taken from sender", tone: "done", icon: Wallet };

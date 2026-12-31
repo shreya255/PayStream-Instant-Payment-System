@@ -44,6 +44,9 @@ export function BalanceChart() {
   const low = Math.min(...values);
   const high = Math.max(...values);
   const pad = Math.max((high - low) * 0.12, 300);
+  // Small changes on a large balance would all round to the same "$37.8K".
+  const fine = high - low < 400_000;
+  const axisLabel = (cents: number) => (fine ? `$${Math.round(cents / 100).toLocaleString("en-US")}` : compactCents(cents));
   const last = data?.points.at(-1);
   return (
     <div className="flex h-full flex-col">
@@ -87,7 +90,7 @@ export function BalanceChart() {
                 </defs>
                 <CartesianGrid vertical={false} stroke="var(--chart-grid)" />
                 <XAxis dataKey="at" {...axis} minTickGap={46} tickFormatter={(v: string) => tick(v, range)} />
-                <YAxis {...axis} axisLine={false} width={54} domain={[Math.max(0, low - pad), high + pad]} tickCount={4} tickFormatter={compactCents} />
+                <YAxis {...axis} axisLine={false} width={fine ? 64 : 54} domain={[Math.max(0, low - pad), high + pad]} tickCount={4} tickFormatter={axisLabel} />
                 <Tooltip
                   cursor={{ stroke: "#ffb347", strokeDasharray: "3 4", strokeOpacity: 0.7 }}
                   content={({ active, payload }) => {

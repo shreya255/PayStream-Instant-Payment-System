@@ -157,7 +157,7 @@ export default function TransactionDetail() {
             <Who party={txn.recipient} />
           </dd>
           <dt className="text-muted">Type</dt>
-          <dd>{txn.kind === "TOP_UP" ? "Demo funds (simulated)" : txn.direction === "out" ? "Payment sent" : "Payment received"}</dd>
+          <dd>{txn.kind === "TOP_UP" ? "Demo funds (simulated)" : txn.kind === "PAYOUT" ? "Business settlement" : txn.direction === "out" ? "Payment sent" : "Payment received"}</dd>
           <dt className="text-muted">Description</dt>
           <dd>{txn.description ?? "None"}</dd>
           <dt className="text-muted">Category</dt>

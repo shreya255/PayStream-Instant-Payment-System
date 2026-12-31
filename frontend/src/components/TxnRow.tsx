@@ -43,6 +43,7 @@ export function TxnAmount({ txn, className }: { txn: Txn; className?: string }) 
 
 export function txnTitle(txn: Txn): string {
   if (txn.kind === "TOP_UP") return "Demo funds added";
+  if (txn.kind === "PAYOUT") return txn.direction === "in" ? `Settled from ${txn.counterparty.name}` : `Settled to ${txn.counterparty.name}`;
   return txn.direction === "out" ? `To ${txn.counterparty.name}` : `From ${txn.counterparty.name}`;
 }
 

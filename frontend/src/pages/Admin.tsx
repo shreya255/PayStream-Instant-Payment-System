@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, FileSearch, Gavel, Landmark, RefreshCw, Scale, ShieldAlert, ShieldCheck } from "lucide-react";
-import { Tabs } from "radix-ui";
 import { type ReactNode, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link } from "react-router";
 import { toast } from "sonner";
+import { BusinessesTab, OverviewTab, PeopleTab } from "@/components/admin/Accounts";
 import { EmptyState, ErrorState, PageHeader } from "@/components/States";
+import { PageTabs } from "@/components/PageTabs";
+import { Stat } from "@/components/Stat";
 import { StatusBadge, statusLabel } from "@/components/Status";
 import { Timeline } from "@/components/Timeline";
 import { Button } from "@/components/ui/button";
@@ -27,17 +29,6 @@ function Loading({ label }: { label: string }) {
     <div className="grid grid-cols-1 gap-4" role="status" aria-label={label}>
       <Skeleton className="h-24 rounded-card" />
       <Skeleton className="h-64 rounded-card" />
-    </div>
-  );
-}
-
-const TONE = { wait: "text-wait", risk: "text-risk", ok: "text-ok" } as const;
-
-function Stat({ label, value, tone }: { label: string; value: ReactNode; tone?: keyof typeof TONE }) {
-  return (
-    <div className="min-w-0 rounded-xl bg-surface-2 px-4 py-3">
-      <p className="text-[13px] text-muted">{label}</p>
-      <p className={cn("tabular mt-0.5 text-xl font-semibold [overflow-wrap:anywhere] sm:text-2xl", tone && TONE[tone])}>{value}</p>
     </div>
   );
 }
@@ -588,18 +579,18 @@ function AuditRows({ action, before, last, onMore }: { action: string; before: n
 }
 
 const TABS = [
+  { id: "overview", label: "Overview", body: OverviewTab },
+  { id: "people", label: "People", body: PeopleTab },
+  { id: "businesses", label: "Businesses", body: BusinessesTab },
   { id: "reconciliation", label: "Reconciliation", body: ReconciliationTab },
   { id: "fraud", label: "Fraud flags", body: FraudTab },
   { id: "ledger", label: "Ledger", body: LedgerTab },
   { id: "system", label: "System and events", body: SystemTab },
   { id: "audit", label: "Audit log", body: AuditTab },
-] as const;
+];
 
 export default function Admin() {
   const me = useMe();
-  const [params, setParams] = useSearchParams();
-  const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab")! : "reconciliation";
-
   if (me.role !== "admin") {
     return (
       <Panel>
@@ -612,25 +603,8 @@ export default function Admin() {
 
   return (
     <div>
-      <PageHeader title="Operations" description="Payments waiting on the bank, the ledger's health, event deliveries and the audit trail." />
-      <Tabs.Root value={tab} onValueChange={(v) => setParams({ tab: v }, { replace: true })}>
-        <Tabs.List aria-label="Operations sections" className="mb-6 flex gap-1 overflow-x-auto border-b border-line">
-          {TABS.map((t) => (
-            <Tabs.Trigger
-              key={t.id}
-              value={t.id}
-              className="-mb-px border-b-2 border-transparent px-3 py-2 text-[15px] whitespace-nowrap text-muted transition-colors hover:text-ink data-[state=active]:border-flow data-[state=active]:font-medium data-[state=active]:text-ink"
-            >
-              {t.label}
-            </Tabs.Trigger>
-          ))}
-        </Tabs.List>
-        {TABS.map(({ id, body: Body }) => (
-          <Tabs.Content key={id} value={id} className="focus-visible:outline-none">
-            {tab === id && <Body />}
-          </Tabs.Content>
-        ))}
-      </Tabs.Root>
+      <PageHeader title="Operations" description="The platform at a glance, people and businesses, payments waiting on the bank, the ledger and the audit trail." />
+      <PageTabs tabs={TABS} label="Operations sections" />
     </div>
   );
 }

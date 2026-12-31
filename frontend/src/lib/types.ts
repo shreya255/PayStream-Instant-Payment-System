@@ -13,7 +13,7 @@ export type TxnStatus =
   | "CANCELLED"
   | "REFUND_PENDING"
   | "REFUNDED";
-export type TxnKind = "TRANSFER" | "TOP_UP";
+export type TxnKind = "TRANSFER" | "TOP_UP" | "PAYOUT";
 
 export interface Me {
   id: number;
@@ -510,4 +510,171 @@ export interface ModelList {
   available: boolean;
   problem: string | null;
   models: { id: string; provider: string; name: string }[];
+}
+
+// --- businesses, checkout and developers ----------------------------------------------
+
+export interface Merchant {
+  id: string;
+  name: string;
+  handle: string;
+  category: string;
+  website: string | null;
+  support_email: string | null;
+  status: "active" | "suspended";
+  created_at: string;
+}
+
+export interface MerchantFigures {
+  days: number;
+  available_cents: number;
+  held_cents: number;
+  settled_cents: number;
+  gross_cents: number;
+  refunded_cents: number;
+  net_cents: number;
+  sales: number;
+  failed: number;
+  pending: number;
+  average_cents: number | null;
+  daily: { date: string; cents: number }[];
+  checkouts: Record<IntentStatus, number>;
+}
+
+export type IntentStatus = "requires_payment" | "processing" | "succeeded" | "refunded" | "canceled";
+
+export interface MerchantPayments {
+  items: { transaction: Txn; payment_intent: string | null; order_ref: string | null }[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface PaymentLink {
+  id: string;
+  title: string;
+  amount_cents: number;
+  active: boolean;
+  url: string;
+  paid_count: number;
+  created_at: string;
+}
+
+export interface MerchantKey {
+  id: number;
+  name: string;
+  hint: string;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+  revoked_at: string | null;
+  usable: boolean;
+  /** Only in the reply that creates the key. */
+  secret?: string;
+}
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  events: string[];
+  active: boolean;
+  created_at: string;
+}
+
+export interface WebhookEvent {
+  id: string;
+  type: string;
+  created_at: string;
+  payload: Record<string, unknown>;
+  deliveries: {
+    id: number;
+    endpoint_id: string;
+    url: string;
+    status: "pending" | "succeeded" | "failed";
+    attempts: number;
+    next_attempt_at: string | null;
+    delivered_at: string | null;
+    log: { attempt: number; response_status: number | null; error: string | null; duration_ms: number; created_at: string }[];
+  }[];
+}
+
+export interface ApiErrorEntry {
+  id: number;
+  method: string;
+  path: string;
+  status: number;
+  message: string;
+  request_id: string | null;
+  created_at: string;
+}
+
+export interface Checkout {
+  id: string;
+  merchant_name: string;
+  merchant_handle: string;
+  merchant_website: string | null;
+  support_email: string | null;
+  amount_cents: number;
+  description: string | null;
+  status: IntentStatus;
+  expired: boolean;
+  available: boolean;
+  expires_at: string;
+  last_error: string | null;
+  success_url: string | null;
+  cancel_url: string | null;
+}
+
+export interface PublicLink {
+  id: string;
+  title: string;
+  amount_cents: number;
+  merchant_name: string;
+  merchant_handle: string;
+  available: boolean;
+}
+
+export interface AdminOverview {
+  users: number;
+  suspended_users: number;
+  wallets: number;
+  active_wallets: number;
+  volume_cents: number;
+  completed: number;
+  failed: number;
+  pending: number;
+  refunded: number;
+  fraud_alerts: number;
+  fraud_waiting: number;
+  merchants: number;
+  suspended_merchants: number;
+  webhooks_failed: number;
+  reconciliation: Record<string, number>;
+}
+
+export interface AdminUser {
+  id: number;
+  email: string;
+  full_name: string;
+  handle: string | null;
+  role: Role;
+  balance_cents: number;
+  held_cents: number;
+  created_at: string;
+  suspended_at: string | null;
+  suspended_reason: string | null;
+  can_suspend: boolean;
+}
+
+export interface AdminMerchant {
+  id: string;
+  name: string;
+  handle: string;
+  category: string | null;
+  owner_email: string;
+  status: "active" | "suspended";
+  balance_cents: number;
+  sales: number;
+  sales_cents: number;
+  created_at: string;
 }

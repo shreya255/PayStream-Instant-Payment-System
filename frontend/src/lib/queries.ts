@@ -1,7 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import { HELD_STATUSES } from "@/components/Status";
-import type { ActivityDay, BalanceHistory, Beneficiary, Categories, Conversation, FraudOverview, Goal, Health, HistoryRange, Insights, ModelCard, ModelList, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
+import type { ActivityDay, BalanceHistory, Beneficiary, Categories, Conversation, FraudOverview, Goal, Health, HistoryRange, Insights, Merchant, ModelCard, ModelList, NotificationPage, RecentPayee, Summary, TimelineEntry, Txn, TxnPage, Wallet } from "./types";
 
 export const keys = {
   wallet: ["wallet"] as const,
@@ -26,6 +26,9 @@ export const keys = {
   activity: ["activity"] as const,
   health: ["health"] as const,
   goals: ["goals"] as const,
+  merchant: ["merchant"] as const,
+  checkout: (id: string) => ["checkout", id] as const,
+  payLink: (id: string) => ["pay-link", id] as const,
 };
 
 export const useWallet = () =>
@@ -111,6 +114,20 @@ export const useHealth = () => useQuery({ queryKey: keys.health, queryFn: () => 
 
 export const useGoals = () => useQuery({ queryKey: keys.goals, queryFn: () => api<Goal[]>("/api/v1/goals") });
 
+/** The signed-in user's business, or null when they haven't opened one. */
+export const useMerchant = () =>
+  useQuery({
+    queryKey: [...keys.merchant, "profile"],
+    queryFn: async () => {
+      try {
+        return await api<Merchant>("/api/v1/merchant");
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+  });
+
 export const useBeneficiaries = () =>
   useQuery({
     queryKey: keys.beneficiaries,
@@ -126,7 +143,7 @@ export const useRecentPayees = () =>
 /** After money moves, everything that shows a balance or a list is stale. */
 export function invalidateMoney(client: QueryClient) {
   return Promise.all(
-    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"], ["insights"], keys.fraud, ["balance-history"], keys.activity, keys.health, keys.goals].map(
+    [keys.wallet, keys.summary, ["transactions"], ["transaction"], ["timeline"], keys.recentPayees, keys.beneficiaries, keys.unread, ["notifications"], ["insights"], keys.fraud, ["balance-history"], keys.activity, keys.health, keys.goals, keys.merchant].map(
       (queryKey) => client.invalidateQueries({ queryKey }),
     ),
   );
