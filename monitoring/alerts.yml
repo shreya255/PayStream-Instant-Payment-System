@@ -1,0 +1,32 @@
+# Shown on Prometheus's Alerts page. Nothing is sent anywhere: add an Alertmanager for that.
+groups:
+  - name: paystream
+    rules:
+      - alert: ApiDown
+        expr: up{job="paystream"} == 0
+        for: 1m
+        annotations: {summary: "Prometheus can't reach the API"}
+      - alert: DependencyDown
+        expr: paystream_up == 0
+        for: 1m
+        annotations: {summary: "{{ $labels.dependency }} isn't answering"}
+      - alert: ServerErrors
+        expr: sum(rate(paystream_http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(paystream_http_request_duration_seconds_count[5m])) > 0.02
+        for: 5m
+        annotations: {summary: "More than 2% of requests fail"}
+      - alert: PaymentsNeedReview
+        expr: paystream_reconciliation{state="needs_review"} > 0
+        for: 5m
+        annotations: {summary: "The bank never confirmed {{ $value }} payments"}
+      - alert: OutboxStuck
+        expr: sum(paystream_outbox_events{state=~"retrying|parked"}) > 0
+        for: 10m
+        annotations: {summary: "Events can't be published"}
+      - alert: DeadLetters
+        expr: paystream_alerts{kind="dead_letters_open"} > 0
+        for: 10m
+        annotations: {summary: "{{ $value }} events couldn't be handled"}
+      - alert: ConsumerLag
+        expr: sum by (consumergroup) (kafka_consumergroup_lag) > 500
+        for: 5m
+        annotations: {summary: "{{ $labels.consumergroup }} is behind"}

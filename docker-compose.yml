@@ -7,6 +7,11 @@
 #   docker compose --profile mail up               adds Mailpit for notification emails
 #                                                  (also set SMTP_HOST=mailpit)
 #   docker compose --profile dev up web-dev        the web app with hot reload, on :5173
+#   docker compose --profile monitoring up         adds Prometheus (:9090), Grafana (:3000) and
+#                                                  Jaeger (:16686); for traces also set
+#                                                  OTEL_EXPORTER_OTLP_ENDPOINT=http://jaeger:4318
+#   docker compose --profile ollama up             runs the assistant's model in Docker
+#                                                  (also set OLLAMA_BASE_URL=http://ollama:11434)
 #
 # Values come from your shell or a .env file next to this one; see .env.example.
 
@@ -26,6 +31,11 @@ x-app-env: &app-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   SMTP_HOST: ${SMTP_HOST:-}
   LOG_FORMAT: json
+  PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8000}
+  WEBHOOK_SIGNING_KEY: ${WEBHOOK_SIGNING_KEY:-}
+  WEBHOOK_LOCAL_HOSTS: ${WEBHOOK_LOCAL_HOSTS:-}
+  METRICS_TOKEN: ${METRICS_TOKEN:-}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
   # The assistant's language model. Ollama runs on your computer, outside Docker
   # (install it and run: ollama pull qwen2.5:3b). Without it, the assistant answers
   # straight from your data. LLM_PROVIDER=openai uses OPENAI_BASE_URL instead.
@@ -140,6 +150,69 @@ services:
       api:
         condition: service_healthy
 
+  # Exposes how far each consumer group is behind, for Prometheus.
+  kafka-exporter:
+    profiles: ["kafka"]
+    image: danielqsj/kafka-exporter:v1.9.0
+    command: ["--kafka.server=kafka:9092"]
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.5.0
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+
+  # Local only: anyone on this computer can view the dashboards without signing in.
+  grafana:
+    profiles: ["monitoring"]
+    image: grafana/grafana:12.1.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/paystream.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus]
+
+  jaeger:
+    profiles: ["monitoring"]
+    image: jaegertracing/all-in-one:1.72.0
+    ports:
+      - "127.0.0.1:16686:16686"
+
+  # A model of about 2 GB, downloaded once into a volume.
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:0.12.3
+    volumes:
+      - ollama:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ollama-model:
+    profiles: ["ollama"]
+    image: ollama/ollama:0.12.3
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${LLM_MODEL:-qwen2.5:3b}"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+
   mailpit:
     profiles: ["mail"]
     image: axllent/mailpit:v1.27
@@ -161,3 +234,6 @@ services:
     depends_on:
       api:
         condition: service_healthy
+
+volumes:
+  ollama:
