@@ -11,6 +11,9 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 from sqlalchemy import or_, select
 
 from app.api.deps import Admin, CurrentUser, Db, Wallet, is_admin
+from app.api.limits import enforce
+from app.api.v1 import _check_pin
+from app.config import settings
 from app.models import Account, Transaction
 from app.schemas import AccountOut, TransactionOut, TransferRequest
 from app.services import devices, settlement, transfers
@@ -25,11 +28,19 @@ def create_transfer(
     response: Response,
     idempotency_key: Annotated[str, Header(min_length=1, max_length=64)],
     db: Db,
+    user: CurrentUser,
     wallet: Wallet,
     bank: Annotated[settlement.Bank, Depends(settlement.get_bank)],
+    x_transaction_pin: Annotated[str | None, Header(max_length=6)] = None,
 ):
+    """Needs your PIN in X-Transaction-Pin: an access token alone can't move money."""
+    enforce("payment", user.id)
     if req.from_account_id != wallet.id:
         raise HTTPException(403, "You can only send money from your own wallet.")
+    if settings.transfers_require_pin:
+        if x_transaction_pin is None:
+            raise HTTPException(403, "Send your PIN in the X-Transaction-Pin header.")
+        _check_pin(db, user, x_transaction_pin, request, "transfer")
     txn, replayed = transfers.submit(
         db, idempotency_key, req, bank, device_id=devices.fingerprint(request)
     )

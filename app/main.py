@@ -10,9 +10,23 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api import admin, assistant, fraud, insights, notifications, routes, v1, wealth
+from app import observability
+from app.api import (
+    admin,
+    admin_accounts,
+    assistant,
+    fraud,
+    gateway,
+    insights,
+    merchant,
+    notifications,
+    routes,
+    v1,
+    wealth,
+)
 from app.config import settings
 from app.context import (
     accept_correlation_id,
@@ -26,6 +40,7 @@ from app.infra.store import store
 from app.jobs import Scheduler
 from app.logging_setup import configure_logging
 from app.migrations import run_migrations
+from app.models import ApiErrorLog
 from app.seed import seed, seed_demo
 from app.services import risk
 
@@ -96,6 +111,7 @@ async def request_context(request: Request, call_next):
         response.headers["X-Request-ID"] = get_correlation_id()
         return response
     finally:
+        observability.observe(request, status, time.perf_counter() - started)
         if request.url.path.startswith(("/api/", "/transfers", "/accounts", "/fraud", "/health")):
             access_log.info(
                 "%s %s %s",
@@ -158,18 +174,49 @@ def _error(status: int, detail, message: str, headers=None) -> JSONResponse:
     return JSONResponse(jsonable_encoder(body), status_code=status, headers=headers)
 
 
+def _keep_for_merchant(merchant_id: int, request: Request, status: int, message: str) -> None:
+    with SessionLocal() as db:
+        db.add(
+            ApiErrorLog(
+                merchant_id=merchant_id,
+                method=request.method,
+                path=request.url.path[:200],
+                status=status,
+                message=message[:300],
+                request_id=get_correlation_id(),
+            )
+        )
+        db.commit()
+
+
+async def _note_api_error(request: Request, status: int, message: str) -> None:
+    """A failed call made with a merchant's key shows up on that merchant's error page."""
+    merchant_id = getattr(request.state, "api_merchant_id", None)
+    if merchant_id is None or status == 429:  # a flood of refusals is not worth storing
+        return
+    try:
+        await run_in_threadpool(_keep_for_merchant, merchant_id, request, status, message)
+    except Exception:
+        log.exception("could not store a merchant API error")
+
+
 @app.exception_handler(StarletteHTTPException)
-async def http_error(_request: Request, exc: StarletteHTTPException):
+async def http_error(request: Request, exc: StarletteHTTPException):
     message = exc.detail if isinstance(exc.detail, str) else "The request failed."
+    await _note_api_error(request, exc.status_code, message)
     return _error(exc.status_code, exc.detail, message, getattr(exc, "headers", None))
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_error(_request: Request, exc: RequestValidationError):
+async def validation_error(request: Request, exc: RequestValidationError):
     errors = exc.errors()
     first = errors[0] if errors else {}
     where = ".".join(str(p) for p in first.get("loc", ())[1:]) or "request"
-    return _error(422, errors, f"{where}: {first.get('msg', 'is invalid')}")
+    message = f"{where}: {first.get('msg', 'is invalid')}"
+    await _note_api_error(request, 422, message)
+    # Leave out what was sent ("input"): it can hold a password or PIN.
+    safe = [{k: v for k, v in e.items() if k in ("type", "loc", "msg")} for e in errors]
+    return _error(422, safe, message)
 
 
 @app.exception_handler(Exception)
@@ -217,11 +264,19 @@ def ready():
 app.include_router(v1.router)
 app.include_router(notifications.router)
 app.include_router(admin.router)
+app.include_router(admin_accounts.router)
 app.include_router(fraud.router)
+app.include_router(merchant.router)
+app.include_router(gateway.api)
+app.include_router(gateway.checkout)
 app.include_router(insights.router)
 app.include_router(wealth.router)
 app.include_router(assistant.router)
 app.include_router(routes.router)
+
+
+app.add_api_route("/metrics", observability.metrics, include_in_schema=False)
+observability.start_tracing(app)
 
 
 @app.get("/checkout.html", include_in_schema=False)

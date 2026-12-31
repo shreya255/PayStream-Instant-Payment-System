@@ -478,7 +478,7 @@ def history_filter(
         "REFUNDED",
     ]
     | None = None,
-    kind: Literal["TRANSFER", "TOP_UP"] | None = None,
+    kind: Literal["TRANSFER", "TOP_UP", "PAYOUT"] | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
     min_cents: Annotated[int | None, Query(ge=0)] = None,

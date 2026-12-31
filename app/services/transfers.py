@@ -15,7 +15,17 @@ from sqlalchemy.orm import Session
 
 from app.context import get_correlation_id
 from app.db import with_retries
-from app.models import Account, Status, Transaction, TxnKind
+from app.models import (
+    Account,
+    IntentStatus,
+    Merchant,
+    MerchantStatus,
+    PaymentIntent,
+    Status,
+    Transaction,
+    TxnKind,
+    User,
+)
 from app.schemas import TransferRequest
 from app.services import ledger, lifecycle
 from app.services.settlement import Bank, complete_internal, settle
@@ -33,12 +43,13 @@ def submit(
     description: str | None = None,
     device_id: str | None = None,
     screen: bool = True,
+    intent_id: int | None = None,
 ) -> tuple[Transaction, bool]:
     """Returns (txn, replayed). A replay returns the stored txn and touches nothing.
 
     The fraud check runs after the money is held and before the bank sees the payment.
     A payment it holds comes back ON_HOLD; see app.services.risk."""
-    txn, replayed = reserve(db, key, req, description, device_id=device_id)
+    txn, replayed = reserve(db, key, req, description, device_id=device_id, intent_id=intent_id)
     if replayed:
         return txn, True
     if screen:
@@ -56,6 +67,12 @@ def top_up(db: Session, key: str, req: TransferRequest) -> tuple[Transaction, bo
     return (txn, True) if replayed else (complete_internal(db, txn), False)
 
 
+def pay_out(db: Session, key: str, req: TransferRequest) -> tuple[Transaction, bool]:
+    """A merchant's settlement: shop wallet to owner's wallet, inside PayStream."""
+    txn, replayed = reserve(db, key, req, "Settlement", TxnKind.PAYOUT)
+    return (txn, True) if replayed else (complete_internal(db, txn), False)
+
+
 def reserve(
     db: Session,
     key: str,
@@ -63,9 +80,10 @@ def reserve(
     description: str | None = None,
     kind: TxnKind = TxnKind.TRANSFER,
     device_id: str | None = None,
+    intent_id: int | None = None,
 ) -> tuple[Transaction, bool]:
     """Holds the payer's money and records a PENDING payment. Returns (txn, replayed)."""
-    return with_retries(db, lambda: _reserve(db, key, req, description, kind, device_id))
+    return with_retries(db, lambda: _reserve(db, key, req, description, kind, device_id, intent_id))
 
 
 def _reserve(
@@ -75,7 +93,17 @@ def _reserve(
     description: str | None,
     kind: TxnKind,
     device_id: str | None,
+    intent_id: int | None,
 ) -> tuple[Transaction, bool]:
+    intent = None
+    if intent_id is not None:
+        intent = db.get(PaymentIntent, intent_id, with_for_update=True, populate_existing=True)
+        if intent.status != IntentStatus.REQUIRES_PAYMENT:
+            return _already_paid(db, intent, req), True
+        # One payment per try. The intent's lock, not the caller, decides which try this is.
+        intent.attempts += 1
+        key = f"{intent.public_id}:{intent.attempts}"
+
     existing = _find(db, key)
     if existing:
         return _same_request(db, existing, req, description), True
@@ -86,6 +114,7 @@ def _reserve(
     if sender is None or payee is None:
         db.rollback()
         raise HTTPException(404, "account not found")
+    _refuse_suspended(db, sender, payee)
     if sender.balance_cents < req.amount_cents:
         db.rollback()
         raise HTTPException(422, "insufficient funds")
@@ -97,6 +126,7 @@ def _reserve(
         status=Status.INITIATED,
         correlation_id=get_correlation_id(),
         device_id=device_id,
+        payment_intent_id=intent_id,
         **req.model_dump(),
     )
     db.add(txn)
@@ -111,6 +141,8 @@ def _reserve(
         return _same_request(db, existing, req, description), True
 
     txn.reference = reference(txn.id)
+    if intent is not None:
+        intent.transaction_id = txn.id
     # Who asked: the payer, or for demo funds (paid from a system account) the payee.
     requester = sender.user_id or payee.user_id
     lifecycle.start(db, txn, actor=f"user:{requester}" if requester else "system")
@@ -123,6 +155,35 @@ def _reserve(
         raise HTTPException(422, "insufficient funds") from exc
     db.commit()
     return txn, False
+
+
+def _already_paid(db: Session, intent: PaymentIntent, req: TransferRequest) -> Transaction:
+    """The payment already made for an intent, if this payer made it (a repeated click)."""
+    txn = db.get(Transaction, intent.transaction_id) if intent.transaction_id else None
+    if txn is None or txn.from_account_id != req.from_account_id:
+        db.rollback()
+        word = "was cancelled" if intent.status == IntentStatus.CANCELED else "is already paid"
+        raise HTTPException(409, f"This checkout {word}.")
+    db.commit()
+    return txn
+
+
+def _refuse_suspended(db: Session, sender: Account, payee: Account) -> None:
+    """No new payments from or to an account an administrator suspended. The check sits
+    here, under the payer's lock, so every way of paying goes through it."""
+    for account, status, message in (
+        (sender, 403, "This account is suspended."),
+        (payee, 422, "This account can't receive payments right now."),
+    ):
+        owner_id, active = account.user_id, True
+        if owner_id is None and account.kind == "MERCHANT":
+            merchant = db.scalar(select(Merchant).where(Merchant.account_id == account.id))
+            if merchant is not None:
+                owner_id, active = merchant.user_id, merchant.status == MerchantStatus.ACTIVE
+        owner = db.get(User, owner_id, populate_existing=True) if owner_id else None
+        if not active or (owner is not None and owner.suspended_at is not None):
+            db.rollback()
+            raise HTTPException(status, message)
 
 
 def _find(db: Session, key: str) -> Transaction | None:

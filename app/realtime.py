@@ -21,6 +21,7 @@ from app.infra.store import store
 
 log = logging.getLogger("paystream.realtime")
 CHANNEL = "paystream:push"
+SESSION_ENDED = "session_ended"
 
 
 class Hub:
@@ -56,6 +57,10 @@ class Hub:
                 log.warning("Redis publish failed (%s); pushing locally", type(exc).__name__)
         self._deliver(user_id, message)
 
+    def end_sessions(self, user_id: int) -> None:
+        """Closes a person's sockets in every API process."""
+        self.push(user_id, {"type": SESSION_ENDED})
+
     def _deliver(self, user_id: int, message: dict) -> None:
         with self._lock:
             sockets = list(self._sockets.get(user_id, ()))
@@ -67,6 +72,9 @@ class Hub:
 
     async def _send(self, user_id: int, ws: WebSocket, message: dict) -> None:
         try:
+            if message.get("type") == SESSION_ENDED:
+                await ws.close(code=4401, reason="Signed out.")
+                return
             await ws.send_json(message)
         except Exception:
             self.disconnect(user_id, ws)

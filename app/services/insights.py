@@ -330,7 +330,7 @@ def _spent(r: Row) -> bool:
 
 
 def _earned(r: Row) -> bool:
-    return r.direction == "in" and r.status == Status.COMPLETED and r.kind == TxnKind.TRANSFER
+    return r.direction == "in" and r.status == Status.COMPLETED and r.kind != TxnKind.TOP_UP
 
 
 def by_category(items: list[Row]) -> list[dict]:

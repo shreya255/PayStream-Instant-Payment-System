@@ -1,5 +1,6 @@
 import logging
 import random
+import sqlite3
 import time
 from collections.abc import Callable
 from typing import TypeVar
@@ -7,25 +8,59 @@ from typing import TypeVar
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
+from starlette.requests import HTTPConnection
 
 from app.config import settings
+
+READ_ONLY = "paystream_read_only"
+
+
+SQLITE_WAIT_SECONDS = 30
+
+
+def _begin_write(conn) -> None:
+    """Takes SQLite's write lock. SQLite's own waiting sleeps longer after every miss, so
+    under load a waiter keeps losing to newcomers; short, even retries share it fairly."""
+    raw = conn.connection.driver_connection
+    deadline = time.monotonic() + SQLITE_WAIT_SECONDS
+    raw.execute("PRAGMA busy_timeout=0")
+    try:
+        while time.monotonic() < deadline:
+            try:
+                raw.execute("BEGIN IMMEDIATE")
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc):
+                    raise
+                time.sleep(0.002 + random.random() * 0.004)
+        conn.exec_driver_sql("BEGIN IMMEDIATE")  # the last try, for SQLAlchemy's own error
+    finally:
+        raw.execute(f"PRAGMA busy_timeout={SQLITE_WAIT_SECONDS * 1000}")
 
 
 def make_engine(url: str) -> Engine:
     if not url.startswith("sqlite"):
         return create_engine(url, pool_pre_ping=True)
 
-    engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+    engine = create_engine(
+        url, connect_args={"check_same_thread": False, "timeout": SQLITE_WAIT_SECONDS}
+    )
 
     # SQLite has no row locks: take the write lock at BEGIN so read-check-write
-    # sequences serialize the way SELECT ... FOR UPDATE does on Oracle.
+    # sequences serialize the way SELECT ... FOR UPDATE does on Oracle. Transactions
+    # marked as reads don't: with the write-ahead log they see a consistent snapshot
+    # and neither wait for a writer nor hold one up.
     @event.listens_for(engine, "connect")
     def _driver_autocommit(dbapi_conn, _record):
         dbapi_conn.isolation_level = None
+        dbapi_conn.execute("PRAGMA journal_mode=WAL")
 
     @event.listens_for(engine, "begin")
     def _begin_immediate(conn):
-        conn.exec_driver_sql("BEGIN IMMEDIATE")
+        if conn.get_execution_options().get(READ_ONLY, False):
+            conn.exec_driver_sql("BEGIN")
+        else:
+            _begin_write(conn)
 
     return engine
 
@@ -36,8 +71,19 @@ engine = make_engine(settings.database_url)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
-def get_db():
+def start_read(db: Session) -> None:
+    """Marks the session's next transaction as a read, unless one is already open."""
+    if not db.in_transaction():
+        db.connection(execution_options={READ_ONLY: True})
+
+
+def get_db(request: HTTPConnection):
+    """The request's session. A GET's first transaction is a read. The few GETs that also
+    write something (an audit entry, say) commit first to end that read: writing from a
+    snapshot another request has moved past would fail on SQLite."""
     with SessionLocal() as db:
+        if request.scope.get("method") == "GET":
+            start_read(db)
         yield db
 
 

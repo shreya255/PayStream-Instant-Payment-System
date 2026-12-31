@@ -15,6 +15,9 @@ from app.models import (
     AccountKind,
     Beneficiary,
     Budget,
+    Merchant,
+    PaymentIntent,
+    PaymentLink,
     RiskAssessment,
     Role,
     Transaction,
@@ -23,7 +26,7 @@ from app.models import (
     utcnow,
 )
 from app.schemas import TransferRequest
-from app.services import history, insights, transfers
+from app.services import gateway, history, insights, refunds, transfers
 from app.services.auth import hash_secret
 from app.services.bank import SimulatedBank
 from app.services.settlement import BankStatus
@@ -73,6 +76,20 @@ DEMO_SCREENED = [
     ("carol", MERCHANT_HANDLE, 480, "Coffee", "seed-carol-phone"),
     ("alice", "bob", 1_250, "Lunch", "seed-alice-laptop"),
     *[("bob", "gifthub", 2_500, "Gift card", "seed-unknown-device")] * 7,
+]
+# Carol's demo business. Its sales go through real payment links and intents.
+DEMO_BUSINESS = ("carol", "Harbor Books (demo shop)", "harborbooks", "shopping")
+DEMO_LINKS = [("Book club, one month", 1_800), ("Signed first edition", 6_500)]
+# (link number, who paid, days ago, what happened)
+DEMO_SALES = [
+    (0, "alice", 26, "paid"),
+    (0, "bob", 21, "paid"),
+    (1, "alice", 17, "paid"),
+    (0, "dave", 12, "paid"),
+    (1, "alice", 8, "refunded"),
+    (0, "alice", 5, "paid"),
+    (0, "bob", 3, "unpaid"),
+    (0, "dave", 2, "paid"),
 ]
 # Saved payees: (whose list, payee handle, nickname).
 DEMO_BENEFICIARIES = [
@@ -169,6 +186,7 @@ def seed_demo(db: Session) -> None:
         _demo_people_and_history(db)
     _demo_analyst_shops_budgets(db)
     _demo_screened_payments(db)
+    _demo_business(db)
 
 
 def _demo_people_and_history(db: Session) -> None:
@@ -282,6 +300,61 @@ def _demo_screened_payments(db: Session) -> None:
             continue
         req = TransferRequest(from_account_id=payer.id, to_account_id=payee.id, amount_cents=cents)
         transfers.submit(db, f"demo-screened-{i}", req, bank, note, device_id=device)
+
+
+def _demo_business(db: Session) -> None:
+    owner, name, handle, category = DEMO_BUSINESS
+    user = db.scalar(select(User).where(User.email == f"{owner}@{DEMO_DOMAIN}"))
+    if user is None or _wallet(db, handle) is not None:
+        return
+    if db.scalar(select(Merchant.id).where(Merchant.user_id == user.id)) is not None:
+        return
+    merchant = gateway.register(
+        db,
+        user,
+        name=name,
+        handle=handle,
+        category=category,
+        website="https://harborbooks.example.com",
+        support_email="help@harborbooks.example.com",
+    )
+    links = [
+        PaymentLink(
+            public_id=gateway.new_id("plink"), merchant_id=merchant.id, title=t, amount_cents=c
+        )
+        for t, c in DEMO_LINKS
+    ]
+    db.add_all(links)
+    db.commit()
+    now = utcnow()
+    for i, (n, who, days_ago, result) in enumerate(DEMO_SALES):
+        link, payer = links[n], _wallet(db, who)
+        when = now - timedelta(days=days_ago, hours=i % 5)
+        intent, _ = gateway.create_intent(
+            db, merchant, f"demo-sale-{i}", link.amount_cents, link.title, None, link
+        )
+        intent_id = intent.id
+        if result != "unpaid" and payer is not None and payer.balance_cents >= link.amount_cents:
+            req = TransferRequest(
+                from_account_id=payer.id,
+                to_account_id=merchant.account_id,
+                amount_cents=link.amount_cents,
+            )
+            txn, _ = transfers.submit(
+                db, "", req, _ScriptedBank("ok"), link.title, screen=False, intent_id=intent_id
+            )
+            if result == "refunded":
+                refunds.request(db, txn.id, merchant.account_id, user.id)
+            _backdate(db, txn.id, when)
+            db.execute(
+                update(PaymentIntent).where(PaymentIntent.id == intent_id).values(succeeded_at=when)
+            )
+        db.execute(
+            update(PaymentIntent)
+            .where(PaymentIntent.id == intent_id)
+            .values(created_at=when, updated_at=when)
+        )
+        db.commit()
 
 
 def _backdate(db: Session, txn_id: int, when) -> None:

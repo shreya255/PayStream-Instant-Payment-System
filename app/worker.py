@@ -34,6 +34,10 @@ celery_app.conf.update(
         },
         "retry-dead-letters": {"task": "paystream.retry_dead_letters", "schedule": 60.0},
         "deliver-notifications": {"task": "paystream.deliver_notifications", "schedule": 60.0},
+        "deliver-webhooks": {
+            "task": "paystream.deliver_webhooks",
+            "schedule": max(2.0, settings.webhook_delivery_interval_seconds),
+        },
         "maintenance": {"task": "paystream.maintenance", "schedule": 3600.0},
     },
 )
@@ -71,6 +75,11 @@ def retry_dead_letters(self) -> dict:
 @celery_app.task(name="paystream.deliver_notifications", **_RETRY)
 def deliver_notifications(self) -> dict:
     return jobs.run_job("deliver_notifications")
+
+
+@celery_app.task(name="paystream.deliver_webhooks", **_RETRY)
+def deliver_webhooks(self) -> dict:
+    return jobs.run_job("deliver_webhooks")
 
 
 @celery_app.task(name="paystream.maintenance", **_RETRY)

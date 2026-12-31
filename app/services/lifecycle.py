@@ -95,6 +95,10 @@ def transition(
     if new in FINAL or new == Status.COMPLETED:
         txn.needs_review = False
     _history(db, txn, old, new, reason, actor)
+    if txn.payment_intent_id is not None:
+        from app.services import gateway
+
+        gateway.sync_intent(db, txn, new)
     # Both people's dashboards show this payment's status.
     db.info.setdefault("touched_wallets", set()).update((txn.from_account_id, txn.to_account_id))
 

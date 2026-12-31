@@ -122,6 +122,31 @@ class Settings:
     llm_timeout_seconds: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "90"))
     assistant_history_messages: int = int(os.getenv("ASSISTANT_HISTORY_MESSAGES", "6"))
 
+    # Merchants. Checkout and payment links are built on this address.
+    public_url: str = os.getenv("PUBLIC_URL") or "http://localhost:8000"
+    # Webhook secrets are derived from this key. Changing it changes every secret.
+    webhook_signing_key: str = (
+        os.getenv("WEBHOOK_SIGNING_KEY") or "paystream-development-webhook-key"
+    )
+    webhook_timeout_seconds: float = float(os.getenv("WEBHOOK_TIMEOUT_SECONDS", "8"))
+    webhook_delivery_interval_seconds: float = float(
+        os.getenv("WEBHOOK_DELIVERY_INTERVAL_SECONDS", "2")
+    )
+    # Development only: host:port pairs webhooks may reach although they are not public,
+    # for example localhost:9000. Refused outside development.
+    webhook_local_hosts: tuple[str, ...] = tuple(
+        h.strip() for h in os.getenv("WEBHOOK_LOCAL_HOSTS", "").split(",") if h.strip()
+    )
+
+    # Monitoring. With a token set, /metrics needs it as a bearer token; outside
+    # development /metrics is off without one. An OTLP address turns tracing on.
+    metrics_token: str = os.getenv("METRICS_TOKEN", "")
+    otlp_endpoint: str = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+
+    # The 0.1 endpoint POST /transfers asks for the PIN too, in X-Transaction-Pin. Turn off
+    # only for an old client that can't send it: then an access token alone moves money.
+    transfers_require_pin: bool = _bool("TRANSFERS_REQUIRE_PIN", "true")
+
     # Demo money
     demo_topup_max_cents: int = int(os.getenv("DEMO_TOPUP_MAX_CENTS", "100000"))
     # Seeds demo users and sample transactions on startup. Development only.
@@ -149,6 +174,10 @@ class Settings:
                 problems.append(f"FRAUD_ACTION_{band.upper()} must be one of {sorted(actions)}")
         if self.llm_provider not in ("ollama", "openai", "none"):
             problems.append("LLM_PROVIDER must be ollama, openai or none")
+        if self.webhook_local_hosts:
+            problems.append("WEBHOOK_LOCAL_HOSTS is for development only")
+        if self.webhook_signing_key == "paystream-development-webhook-key":
+            problems.append("WEBHOOK_SIGNING_KEY must be set")
         if problems:
             raise RuntimeError("; ".join(problems))
         if not self.cookie_secure:
@@ -170,6 +199,9 @@ RATE_LIMITS: dict[str, tuple[int, int]] = {
     "ws_ticket": (30, 60),
     "assistant": (20, 60),
     "fraud_decision": (60, 60),
+    "checkout": (60, 60),
+    "gateway": (300, 60),
+    "webhook_config": (30, 60),
 }
 
 

@@ -106,7 +106,9 @@ def client(anon, accounts):
 
 def send(client, src: int, dst: int, amount: int, key: str):
     body = {"from_account_id": src, "to_account_id": dst, "amount_cents": amount}
-    return client.post("/transfers", json=body, headers={"Idempotency-Key": key})
+    return client.post(
+        "/transfers", json=body, headers={"Idempotency-Key": key, "X-Transaction-Pin": PIN}
+    )
 
 
 def pay(client, to: str, amount: int, key: str, pin: str = PIN, **extra):

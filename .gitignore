@@ -3,7 +3,12 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.db
+*.db-wal
+*.db-shm
 .env
 .env.*
 !.env.example
 ml/data/
+frontend/test-results/
+frontend/playwright-report/
+perf/results/

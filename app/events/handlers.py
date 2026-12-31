@@ -6,15 +6,31 @@ from sqlalchemy.orm import Session
 from app.events import schemas
 from app.events.consumers import consumer
 from app.events.schemas import Envelope
-from app.models import Account, AccountKind, Notification, Role, Status, Transaction, User, utcnow
-from app.services import notifications
+from app.models import (
+    Account,
+    AccountKind,
+    Merchant,
+    Notification,
+    PaymentIntent,
+    Role,
+    Status,
+    Transaction,
+    TxnKind,
+    User,
+    utcnow,
+)
+from app.services import notifications, webhooks
 from app.services.history import format_cents
 
 
 def _owner(db: Session, account_id: int) -> tuple[Account, User | None]:
     account = db.get(Account, account_id)
-    user = db.get(User, account.user_id) if account and account.user_id else None
-    return account, user
+    if account is None:
+        return None, None
+    user_id = account.user_id
+    if user_id is None and account.kind == AccountKind.MERCHANT:  # a shop's owner
+        user_id = db.scalar(select(Merchant.user_id).where(Merchant.account_id == account.id))
+    return account, db.get(User, user_id) if user_id else None
 
 
 def _name(account: Account) -> str:
@@ -53,6 +69,7 @@ def notify(db: Session, event: Envelope):
         return None
     payer_account, payer = _owner(db, txn.from_account_id)
     payee_account, payee = _owner(db, txn.to_account_id)
+    shop = payee_account.kind == AccountKind.MERCHANT
     amount = format_cents(txn.amount_cents)
     ref = txn.reference or f"PS-{txn.id:08d}"
     rows: list[Notification | None] = []
@@ -66,23 +83,28 @@ def notify(db: Session, event: Envelope):
                     kind,
                     title,
                     body,
-                    transaction_id=txn.id,
+                    # A shop's payments open from the business page, not the owner's wallet.
+                    transaction_id=None if user is payee and shop else txn.id,
                     dedupe_key=f"{event.event_id}:{user.id}:{kind}",
                 )
             )
 
     topic, status = event.topic, getattr(data, "status", None)
-    if topic == schemas.PAYMENT_COMPLETED and txn.kind == "TOP_UP":
+    if topic == schemas.PAYMENT_COMPLETED and txn.kind == TxnKind.TOP_UP:
         note(
             payee, "funds_added", "Demo funds added", f"{amount} of demo funds are in your wallet."
         )
+    elif topic == schemas.PAYMENT_COMPLETED and txn.kind == TxnKind.PAYOUT:
+        note(payee, "money_received", "Settlement received", f"{amount} from your sales arrived.")
     elif topic == schemas.PAYMENT_COMPLETED:
         note(payer, "payment_sent", "Payment sent", f"You sent {amount} to {_name(payee_account)}.")
         note(
             payee,
             "money_received",
             "Money received",
-            f"{_name(payer_account)} sent you {amount}.",
+            f"{_name(payer_account)} paid {payee_account.owner} {amount}."
+            if shop
+            else f"{_name(payer_account)} sent you {amount}.",
         )
         rows += _budget_alerts(db, txn, payer, payer_account)
     elif topic == schemas.PAYMENT_FAILED and status == Status.CANCELLED:
@@ -225,4 +247,44 @@ def schedule_check(db: Session, event: Envelope):
         return None
     if data.check_now or txn.next_reconcile_at is None:
         txn.next_reconcile_at = utcnow()
+    return None
+
+
+@consumer(
+    "merchant-webhooks",
+    schemas.PAYMENT_COMPLETED,
+    schemas.PAYMENT_FAILED,
+    schemas.PAYMENT_REVERSED,
+    schemas.FRAUD_DETECTED,
+)
+def merchant_webhooks(db: Session, event: Envelope):
+    """Turns events about a merchant's payment into webhook events. Only stores them:
+    the deliver_webhooks job sends them, so a slow shop never blocks other consumers."""
+    data = event.typed_data()
+    txn = db.get(Transaction, data.transaction_id)
+    if txn is None or txn.payment_intent_id is None:
+        return None
+    intent = db.get(PaymentIntent, txn.payment_intent_id)
+    merchant = db.get(Merchant, intent.merchant_id)
+    body = {
+        "payment_intent": intent.public_id,
+        "amount_cents": txn.amount_cents,
+        "currency": "USD",
+        "description": intent.description,
+        "order_ref": intent.order_ref,
+        "reference": txn.reference,
+    }
+    if event.topic == schemas.PAYMENT_COMPLETED:
+        type_, body = webhooks.COMPLETED, {**body, "status": "succeeded"}
+    elif event.topic == schemas.PAYMENT_FAILED:
+        type_, body = webhooks.FAILED, {**body, "status": "failed"}
+    elif event.topic == schemas.PAYMENT_REVERSED and data.status == Status.REFUNDED:
+        type_, body = webhooks.REFUNDED, {**body, "status": "refunded"}
+    elif event.topic == schemas.FRAUD_DETECTED:
+        # That it is being checked, not why: the score and reasons describe the customer.
+        held = data.action not in (None, "approve")
+        type_, body = webhooks.FRAUD, {**body, "status": "under_review" if held else "flagged"}
+    else:
+        return None  # a reversal follows a failure the merchant already heard about
+    webhooks.record_event(db, merchant, type_, body, event.event_id)
     return None

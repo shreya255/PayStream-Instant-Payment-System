@@ -30,7 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import with_retries
+from app.db import start_read, with_retries
 from app.events import schemas
 from app.events.outbox import enqueue
 from app.ml import model as fraud_model
@@ -393,6 +393,7 @@ def screen(db: Session, txn: Transaction) -> Transaction:
     and committed. Payments that never leave PayStream (demo funds) are not scored."""
     if txn.kind != TxnKind.TRANSFER or not settings.fraud_screening_enabled:
         return txn
+    start_read(db)  # scoring reads a lot and changes nothing: don't hold up other payments
     assessment = assess(db, txn)
     db.commit()  # end the read before taking row locks
 
@@ -570,8 +571,16 @@ def release_due(db: Session, bank: Bank, now: datetime | None = None) -> dict[st
         if txn is None or txn.status != Status.ON_HOLD or txn.hold_until > now:
             counts["skipped"] += 1
             continue
+        payer_id = db.get(Account, txn.from_account_id).user_id
+        payer = db.get(User, payer_id, populate_existing=True) if payer_id else None
+        suspended = payer is not None and payer.suspended_at is not None
+        db.commit()
         try:
-            if txn.risk_action == RiskAction.HOLD:
+            if suspended:
+                why = "the payer's account is suspended; hold released"
+                _return_to_payer(db, txn_id, "EXPIRED", "system", None, why)
+                counts["returned"] += 1
+            elif txn.risk_action == RiskAction.HOLD:
                 _release_to_bank(
                     db,
                     txn_id,

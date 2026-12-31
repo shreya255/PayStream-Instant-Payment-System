@@ -48,7 +48,7 @@ class _Strict(BaseModel):
 class PaymentData(_Strict):
     transaction_id: int
     reference: str
-    kind: Literal["TRANSFER", "TOP_UP"]
+    kind: Literal["TRANSFER", "TOP_UP", "PAYOUT"]
     status: str
     previous_status: str | None
     amount_cents: int = Field(gt=0)

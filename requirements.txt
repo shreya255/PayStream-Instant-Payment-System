@@ -12,6 +12,12 @@ redis>=5.0
 celery>=5.4
 confluent-kafka>=2.5
 websockets>=13
+# Monitoring: Prometheus metrics, and OpenTelemetry traces when an endpoint is set
+prometheus-client>=0.20
+opentelemetry-sdk>=1.27
+opentelemetry-exporter-otlp-proto-http>=1.27
+opentelemetry-instrumentation-fastapi>=0.48b0
+opentelemetry-instrumentation-sqlalchemy>=0.48b0
 # Fraud model: training and scoring
 numpy>=2.0
 pandas>=2.2

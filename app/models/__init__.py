@@ -49,6 +49,7 @@ class Status(StrEnum):
 class TxnKind(StrEnum):
     TRANSFER = "TRANSFER"
     TOP_UP = "TOP_UP"  # demo funds from the PayStream demo reserve
+    PAYOUT = "PAYOUT"  # a merchant's settlement: shop wallet to the owner's wallet
 
 
 class AccountKind(StrEnum):
@@ -95,6 +96,9 @@ class User(Base):
     notify_security: Mapped[bool] = mapped_column(default=True)
     notify_product: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    # Set while an administrator has suspended the account: no sign-in, no payments.
+    suspended_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    suspended_reason: Mapped[str | None] = mapped_column(String(200))
 
 
 class Account(Base):
@@ -133,6 +137,7 @@ class Transaction(Base):
         Index("uq_transactions_reference", "reference", unique=True),
         Index("ix_transactions_status_next_check", "status", "next_reconcile_at"),
         Index("ix_transactions_status_hold", "status", "hold_until"),
+        Index("ix_transactions_intent", "payment_intent_id"),
     )
 
     id: Mapped[int] = mapped_column(Identity(), primary_key=True)
@@ -164,6 +169,10 @@ class Transaction(Base):
     risk_band: Mapped[str | None] = mapped_column(String(8))
     risk_action: Mapped[str | None] = mapped_column(String(12))
     hold_until: Mapped[datetime | None] = mapped_column(TIMESTAMP)  # while ON_HOLD
+    # The merchant payment this pays for. Written with the payment itself, so every later
+    # status change can update the payment intent in the same database transaction. No
+    # foreign key: payment_intents.transaction_id has one pointing back here.
+    payment_intent_id: Mapped[int | None]
 
 
 class TransactionEvent(Base):
@@ -573,6 +582,218 @@ class ChatMessage(Base):
     content: Mapped[str] = mapped_column(Text)
     cards: Mapped[str | None] = mapped_column(Text)  # JSON: data cards built from tool results
     meta: Mapped[str | None] = mapped_column(Text)  # JSON: intent, tools, model, checks
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+# --- merchants ------------------------------------------------------------------
+
+
+class MerchantStatus(StrEnum):
+    ACTIVE = "active"
+    SUSPENDED = "suspended"
+
+
+class IntentStatus(StrEnum):
+    """What a merchant sees. Follows the paying transaction; see app.services.gateway."""
+
+    REQUIRES_PAYMENT = "requires_payment"  # nobody has paid, or the last try failed
+    PROCESSING = "processing"  # a payment is in flight, held or waiting on the bank
+    SUCCEEDED = "succeeded"
+    REFUNDED = "refunded"
+    CANCELED = "canceled"
+
+
+class DeliveryStatus(StrEnum):
+    PENDING = "pending"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"  # gave up after the last retry
+
+
+class Merchant(Base):
+    """A business that takes simulated payments. It has its own wallet, apart from its
+    owner's, so sales, refunds and settlements to the owner are ordinary ledger movements."""
+
+    __tablename__ = "merchants"
+    __table_args__ = (
+        Index("uq_merchants_user", "user_id", unique=True),
+        Index("uq_merchants_account", "account_id", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)  # mer_...
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    account_id: Mapped[int] = mapped_column(ForeignKey("accounts.id"))
+    website: Mapped[str | None] = mapped_column(String(200))
+    support_email: Mapped[str | None] = mapped_column(String(254))
+    status: Mapped[str] = mapped_column(String(16), default=MerchantStatus.ACTIVE)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class ApiKey(Base):
+    """A merchant's secret test key. Only a SHA-256 of it is stored: the key is 256 random
+    bits, so there is nothing to guess and a slow hash would add nothing."""
+
+    __tablename__ = "api_keys"
+    __table_args__ = (Index("ix_api_keys_merchant", "merchant_id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    name: Mapped[str] = mapped_column(String(60))
+    key_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    last4: Mapped[str] = mapped_column(String(4))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    # A rotated key keeps working until then, so a shop can switch without downtime.
+    expires_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    revoked_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class PaymentLink(Base):
+    """A reusable link that asks for a fixed amount."""
+
+    __tablename__ = "payment_links"
+    __table_args__ = (
+        Index("ix_payment_links_merchant", "merchant_id", "id"),
+        CheckConstraint("amount_cents > 0", name="ck_payment_links_amount"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)  # plink_...
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    title: Mapped[str] = mapped_column(String(100))
+    amount_cents: Mapped[int]
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class PaymentIntent(Base):
+    """One amount a merchant wants to collect, paid at most once."""
+
+    __tablename__ = "payment_intents"
+    __table_args__ = (
+        Index("ix_payment_intents_merchant", "merchant_id", "id"),
+        UniqueConstraint("merchant_id", "idempotency_key", name="uq_payment_intents_key"),
+        CheckConstraint("amount_cents > 0", name="ck_payment_intents_amount"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)  # pi_test_...
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    payment_link_id: Mapped[int | None] = mapped_column(ForeignKey("payment_links.id"))
+    amount_cents: Mapped[int]
+    description: Mapped[str | None] = mapped_column(String(140))
+    order_ref: Mapped[str | None] = mapped_column(String(100))  # the shop's own order number
+    status: Mapped[str] = mapped_column(String(20), default=IntentStatus.REQUIRES_PAYMENT)
+    # The Idempotency-Key the shop created it with, so a retry returns the same intent.
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    attempts: Mapped[int] = mapped_column(default=0)
+    transaction_id: Mapped[int | None] = mapped_column(  # the latest payment made for it
+        ForeignKey("transactions.id")
+    )
+    last_error: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    succeeded_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class CheckoutSession(Base):
+    """A page on PayStream where a customer pays one intent. Expires."""
+
+    __tablename__ = "checkout_sessions"
+    __table_args__ = (Index("ix_checkout_sessions_intent", "payment_intent_id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(60), unique=True)  # cs_test_...
+    payment_intent_id: Mapped[int] = mapped_column(ForeignKey("payment_intents.id"))
+    success_url: Mapped[str | None] = mapped_column(String(500))
+    cancel_url: Mapped[str | None] = mapped_column(String(500))
+    expires_at: Mapped[datetime] = mapped_column(TIMESTAMP)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class WebhookEndpoint(Base):
+    """Where a merchant wants events sent. The signing secret is not stored: it is derived
+    from WEBHOOK_SIGNING_KEY and this salt, so a copy of the database reveals no secret."""
+
+    __tablename__ = "webhook_endpoints"
+    __table_args__ = (Index("ix_webhook_endpoints_merchant", "merchant_id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)  # we_...
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    url: Mapped[str] = mapped_column(String(500))
+    events: Mapped[str] = mapped_column(String(200))  # comma-separated types
+    secret_salt: Mapped[str] = mapped_column(String(32))
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class WebhookEvent(Base):
+    """Something that happened to a merchant's payment, exactly as it is sent."""
+
+    __tablename__ = "webhook_events"
+    __table_args__ = (Index("ix_webhook_events_merchant", "merchant_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    public_id: Mapped[str] = mapped_column(String(40), unique=True)  # evt_...
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    type: Mapped[str] = mapped_column(String(40))
+    payload: Mapped[str] = mapped_column(Text)
+    # The PayStream event it came from. Unique, so a redelivery cannot make a second one.
+    source_event_id: Mapped[str] = mapped_column(String(60), unique=True)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class WebhookDelivery(Base):
+    """One event on its way to one endpoint."""
+
+    __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        UniqueConstraint("event_id", "endpoint_id", name="uq_webhook_deliveries"),
+        Index("ix_webhook_deliveries_due", "status", "next_attempt_at"),
+        Index("ix_webhook_deliveries_endpoint", "endpoint_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    event_id: Mapped[int] = mapped_column(ForeignKey("webhook_events.id"))
+    endpoint_id: Mapped[int] = mapped_column(ForeignKey("webhook_endpoints.id"))
+    status: Mapped[str] = mapped_column(String(12), default=DeliveryStatus.PENDING)
+    attempts: Mapped[int] = mapped_column(default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(TIMESTAMP, default=utcnow)
+    claimed_until: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+    delivered_at: Mapped[datetime | None] = mapped_column(TIMESTAMP)
+
+
+class WebhookAttempt(Base):
+    """Each try at a delivery and what came back. Response bodies are never stored."""
+
+    __tablename__ = "webhook_attempts"
+    __table_args__ = (Index("ix_webhook_attempts_delivery", "delivery_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    delivery_id: Mapped[int] = mapped_column(ForeignKey("webhook_deliveries.id"))
+    attempt: Mapped[int]
+    response_status: Mapped[int | None]
+    error: Mapped[str | None] = mapped_column(String(200))
+    duration_ms: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
+
+
+class ApiErrorLog(Base):
+    """Failed merchant API calls, shown to the merchant. No bodies, headers or keys."""
+
+    __tablename__ = "api_error_logs"
+    __table_args__ = (Index("ix_api_error_logs_merchant", "merchant_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Identity(), primary_key=True)
+    merchant_id: Mapped[int] = mapped_column(ForeignKey("merchants.id"))
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(200))
+    status: Mapped[int]
+    message: Mapped[str] = mapped_column(String(300))
+    request_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(TIMESTAMP, default=utcnow)
 
 

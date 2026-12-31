@@ -55,19 +55,33 @@ def authenticate(db: Session, email: str, password: str) -> User:
                 user.login_locked_until = utcnow() + timedelta(minutes=settings.login_lock_minutes)
             db.commit()
         raise HTTPException(401, "Email or password is incorrect.")
+    refuse_suspended(user)  # only after the right password: it reveals the account exists
     user.login_failed_attempts = 0
     user.login_locked_until = None
     db.commit()
     return user
 
 
+def refuse_suspended(user: User) -> None:
+    if user.suspended_at is not None:
+        raise HTTPException(403, "This account is suspended. Contact PayStream support.")
+
+
 def check_pin(db: Session, user: User, pin: str) -> None:
-    """Raises unless the PIN is right. Counts wrong PINs and locks after too many."""
+    """Raises unless the PIN is right. Counts wrong PINs and locks after too many.
+
+    Ends the caller's transaction: hashing is slow by design, so no lock is held during
+    it. The counter is then read again under the row's lock, so parallel wrong guesses
+    all count, and a right one that lands after the limit is still refused."""
     if user.pin_hash is None:
         raise HTTPException(409, "Set a transaction PIN in Settings before sending money.")
+    checked = user.pin_hash
+    db.commit()
+    right = not _locked(user.pin_locked_until) and verify_secret(checked, pin)
+    user = db.get(User, user.id, with_for_update=True, populate_existing=True)
     if minutes := _locked(user.pin_locked_until):
         raise HTTPException(429, f"Too many wrong PINs. Try again in {minutes} minutes.")
-    if verify_secret(user.pin_hash, pin):
+    if right and user.pin_hash == checked:
         if user.pin_failed_attempts:
             user.pin_failed_attempts = 0
             db.commit()
@@ -196,8 +210,11 @@ def rotate_refresh_token(db: Session, token: str) -> tuple[User, str, str]:
     if row.revoked_at is not None:
         revoke_family(db, row.family)
         raise HTTPException(401, "Sign in again.")
-    row.revoked_at = row.rotated_at = utcnow()
     user = db.get(User, row.user_id)
+    if user.suspended_at is not None:
+        db.rollback()
+        refuse_suspended(user)
+    row.revoked_at = row.rotated_at = utcnow()
     db.commit()
     return user, issue_refresh_token(db, row.user_id, row.family), row.family
 

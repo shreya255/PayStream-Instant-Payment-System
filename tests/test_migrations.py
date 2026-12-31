@@ -26,6 +26,7 @@ from app.models import (
     Base,
     Beneficiary,
     Budget,
+    PaymentIntent,
     RiskAssessment,
     Status,
     Transaction,
@@ -35,6 +36,7 @@ from app.models import (
 from app.seed import (
     DEMO_BENEFICIARIES,
     DEMO_BUDGETS,
+    DEMO_SALES,
     DEMO_SCREENED,
     RESERVE_CENTS,
     SAMPLE_ACCOUNTS,
@@ -111,7 +113,7 @@ def test_upgrades_a_0_1_database_and_keeps_its_data(tmp_path):
             None,
         )
         version = db.execute(text("select version_num from alembic_version")).scalar()
-    assert version == "0005"
+    assert version == "0006"
     assert {"users", "beneficiaries", "refresh_tokens"} <= set(inspect(engine).get_table_names())
     engine.dispose()
 
@@ -159,6 +161,17 @@ def test_demo_data_is_labelled_and_money_adds_up(tmp_path, monkeypatch):
         statuses = set(db.scalars(select(Transaction.status)))
         assert {Status.COMPLETED, Status.REVERSED, Status.UNKNOWN} <= statuses
         assert db.scalar(select(func.count()).where(Transaction.fraud_flagged)) >= 1
+
+        # The demo business's sales are real payments of its links, not made-up figures.
+        intents = db.scalars(select(PaymentIntent)).all()
+        assert len(intents) == len(DEMO_SALES)
+        outcomes = sorted(i.status for i in intents)
+        assert outcomes.count("succeeded") == 6
+        assert outcomes.count("refunded") == outcomes.count("requires_payment") == 1
+        for i in intents:
+            if i.status != "requires_payment":
+                paid = db.get(Transaction, i.transaction_id)
+                assert (paid.payment_intent_id, paid.amount_cents) == (i.id, i.amount_cents)
 
         # No money appears or vanishes: what's in accounts plus what is still held for the
         # bank equals what the accounts started with.

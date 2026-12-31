@@ -37,6 +37,11 @@ STATUS_GROUPS = {
     "REFUNDED": REFUND_STATES,
 }
 CSV_ROW_LIMIT = 10_000
+KIND_WORDS = {
+    TxnKind.TRANSFER: "Payment",
+    TxnKind.TOP_UP: "Demo funds",
+    TxnKind.PAYOUT: "Settlement",
+}
 
 
 def reference(txn_id: int) -> str:
@@ -229,7 +234,7 @@ def summary(db: Session, account: Account) -> SummaryOut:
     return SummaryOut(
         balance_cents=account.balance_cents,
         held_cents=account.reserved_cents,
-        received_cents=_sum(db, inc, done, Transaction.kind == TxnKind.TRANSFER),
+        received_cents=_sum(db, inc, done, Transaction.kind != TxnKind.TOP_UP),
         sent_cents=_sum(db, out, done),
         topped_up_cents=_sum(db, inc, done, Transaction.kind == TxnKind.TOP_UP),
         month_spent_cents=_sum(db, out, done, Transaction.created_at >= month_start),
@@ -350,7 +355,7 @@ def csv_rows(db: Session, me: int, f: HistoryFilter) -> Iterator[str]:
                 v.reference,
                 v.created_at.strftime("%Y-%m-%d %H:%M:%S"),
                 "Received" if v.direction == "in" else "Sent",
-                "Demo funds" if v.kind == TxnKind.TOP_UP else "Payment",
+                KIND_WORDS[v.kind],
                 _cell(v.counterparty.name),
                 _cell(v.counterparty.handle),
                 _cell(v.description),
@@ -417,7 +422,7 @@ def receipt_pdf(v: TxnView) -> bytes:
         ("Date", v.created_at.strftime("%d %b %Y, %H:%M UTC")),
         ("From", handle(v.sender)),
         ("To", handle(v.recipient)),
-        ("Type", "Demo funds" if v.kind == TxnKind.TOP_UP else "Payment"),
+        ("Type", KIND_WORDS[v.kind]),
         ("Description", v.description or "None"),
         ("Bank attempts", str(v.attempts)),
     ]

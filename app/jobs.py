@@ -20,11 +20,12 @@ from app.events import outbox
 from app.events.consumers import retry_dead_letter
 from app.events.publisher import publish_outbox
 from app.infra.store import store
-from app.models import DeadLetter, ProcessedEvent, RefreshToken, utcnow
-from app.services import notifications, risk, settlement
+from app.models import ApiErrorLog, DeadLetter, ProcessedEvent, RefreshToken, utcnow
+from app.services import notifications, risk, settlement, webhooks
 from app.services.bank import get_bank
 
 log = logging.getLogger("paystream.jobs")
+KEEP_API_ERRORS = timedelta(days=30)
 KEEP_PROCESSED = timedelta(days=14)  # longer than Kafka keeps messages by default
 
 
@@ -91,6 +92,11 @@ def deliver_notifications() -> dict[str, int]:
     return {"tried": sent}
 
 
+def deliver_webhooks() -> dict[str, int]:
+    """Sends the merchant webhooks that are due, first tries and retries alike."""
+    return webhooks.deliver_due()
+
+
 def maintenance() -> dict[str, int]:
     """Removes what has outlived its purpose. Never touches money or history."""
     now = utcnow()
@@ -101,8 +107,15 @@ def maintenance() -> dict[str, int]:
         tokens = db.execute(
             delete(RefreshToken).where(RefreshToken.expires_at < now - timedelta(days=1))
         ).rowcount
+        errors = db.execute(
+            delete(ApiErrorLog).where(ApiErrorLog.created_at < now - KEEP_API_ERRORS)
+        ).rowcount
         db.commit()
-    return {"processed_events_removed": processed, "expired_tokens_removed": tokens}
+    return {
+        "processed_events_removed": processed,
+        "expired_tokens_removed": tokens,
+        "api_errors_removed": errors,
+    }
 
 
 JOBS: dict[str, tuple[Callable[[], dict], Callable[[], float]]] = {
@@ -114,6 +127,7 @@ JOBS: dict[str, tuple[Callable[[], dict], Callable[[], float]]] = {
     ),
     "retry_dead_letters": (retry_dead_letters, lambda: 60),
     "deliver_notifications": (deliver_notifications, lambda: 60),
+    "deliver_webhooks": (deliver_webhooks, lambda: settings.webhook_delivery_interval_seconds),
     "maintenance": (maintenance, lambda: 3600),
 }
 
@@ -163,7 +177,8 @@ def status() -> dict[str, dict]:
 
 class Scheduler:
     """Runs the jobs on threads inside the API process. The outbox publisher has its own
-    thread and wakes as soon as a commit adds events; the rest share one thread."""
+    thread and wakes as soon as a commit adds events. Webhooks have one too, because they
+    wait on other people's servers. The rest share a thread."""
 
     def __init__(self) -> None:
         self.stop = threading.Event()
@@ -172,6 +187,7 @@ class Scheduler:
     def start(self) -> None:
         self.threads = [
             threading.Thread(target=self._publisher, name="outbox-publisher", daemon=True),
+            threading.Thread(target=self._webhooks, name="webhooks", daemon=True),
             threading.Thread(target=self._others, name="jobs", daemon=True),
         ]
         for t in self.threads:
@@ -193,8 +209,13 @@ class Scheduler:
             self._safe("publish_outbox")
             outbox.wake.wait(max(0.1, settings.outbox_publish_interval_seconds))
 
+    def _webhooks(self) -> None:
+        while not self.stop.wait(max(0.5, settings.webhook_delivery_interval_seconds)):
+            self._safe("deliver_webhooks")
+
     def _others(self) -> None:
-        due = {name: time.monotonic() + 5 for name in JOBS if name != "publish_outbox"}
+        own_thread = ("publish_outbox", "deliver_webhooks")
+        due = {name: time.monotonic() + 5 for name in JOBS if name not in own_thread}
         while not self.stop.wait(1):
             for name in due:
                 every = JOBS[name][1]()

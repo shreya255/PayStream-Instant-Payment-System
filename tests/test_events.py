@@ -80,8 +80,8 @@ def test_the_same_event_delivered_twice_is_processed_once(client, accounts):
 
     first = dispatch(completed.topic, completed.payload)
     second = dispatch(completed.topic, completed.payload)
-    assert first == {"notifier": "processed"}
-    assert second == {"notifier": "duplicate"}
+    assert first == {"notifier": "processed", "merchant-webhooks": "processed"}
+    assert second == {"notifier": "duplicate", "merchant-webhooks": "duplicate"}
     assert (_kinds(alice), _kinds(bob)) == (["payment_sent"], ["money_received"])
     with SessionLocal() as db:
         marks = db.scalar(
@@ -89,7 +89,7 @@ def test_the_same_event_delivered_twice_is_processed_once(client, accounts):
             .select_from(ProcessedEvent)
             .where(ProcessedEvent.event_id == completed.event_id)
         )
-    assert marks == 1
+    assert marks == 2  # one for each consumer
 
 
 def test_a_failing_consumer_is_retried_then_dead_lettered_then_recovered(
@@ -148,10 +148,13 @@ def test_events_must_match_their_schema(accounts):
         schemas.build("payment.teleported", "1", good, None)
 
     for bad in ("not json", json.dumps({"topic": "payment.completed", "data": {}})):
-        assert dispatch("payment.completed", bad) == {"notifier": "dead"}
+        assert dispatch("payment.completed", bad) == {
+            "notifier": "dead",
+            "merchant-webhooks": "dead",
+        }
     with SessionLocal() as db:
         errors = db.scalars(select(DeadLetter.error)).all()
-    assert len(errors) == 2 and all(e.startswith("schema:") for e in errors)
+    assert len(errors) == 4 and all(e.startswith("schema:") for e in errors)
 
 
 # --- Kafka ---------------------------------------------------------------------------
